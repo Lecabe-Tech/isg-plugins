@@ -46,7 +46,7 @@ Ao usar um trecho (chunk) que tenha marcadores `[Imagem ... id pNNN-NN]`, rode `
 
 1. Rode `imagens-pendentes "<pasta>" --json`.
 2. Mostre a quantidade e a **estimativa aproximada de tokens** e pergunte exatamente: **"Interpretar N imagens (≈ X mil a Y mil tokens do seu plano)? (sim/não)"**. Se não for "sim", pare.
-3. Com "sim": interprete **de 5 em 5**, e **depois de cada imagem** registre (2.2). Se o analista disser "parar", pare e informe quantas foram interpretadas, quantas faltam e quantas falharam. Uma nova execução continua das pendentes.
+3. Com "sim": se puder delegar a subagentes, divida as imagens em tarefas de até 8 e entregue cada uma a um subagente com modelo `haiku`, pela ficha `skills/analisar/papeis/leitor-imagens.md`; confira cada entrega com `imagens-pendentes` antes de seguir. Sem subagentes, interprete **de 5 em 5**, e **depois de cada imagem** registre (2.2). Se o analista disser "parar", pare e informe quantas foram interpretadas, quantas faltam e quantas falharam. Uma nova execução continua das pendentes.
 4. No fim, rode `integrar "<pasta>"` e diga o resultado de **Conteúdo completo: sim/não** com o que falta.
 
 ### 2.5 Integrar (`integrar`)

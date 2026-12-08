@@ -26,6 +26,8 @@ As etapas da esteira:
 6. Resultado e fila de revisão
 7. Template preenchido: uma cópia do template do cluster com Sim ou Não em cada linha e a matriz da UF; o que precisa de decisão fica em amarelo
 
+Quem conduz é o **orquestrador**: ele divide a análise em tarefas pequenas, entrega cada uma a um subagente do time (em `haiku`; só a avaliação das orientações em `sonnet`), confere cada entrega e devolve o resultado consolidado. O protocolo está em `skills/analisar/GESTAO-DA-SESSAO.md` e as fichas do time em `skills/analisar/papeis/`.
+
 O referencial ICE vem da pasta configurada em "Pasta de referenciais ICE" (com `manifesto_ice.json` aprovado), a menos que seja enviado junto.
 
 ## Onde funciona
