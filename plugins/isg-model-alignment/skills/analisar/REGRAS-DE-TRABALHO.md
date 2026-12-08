@@ -1,6 +1,6 @@
 # Regras de trabalho da análise de Qualidade
 
-Estas regras valem para **toda** análise, agendada ou pedida na conversa. A rotina de agendamento só diz **o que** analisar (UF, ano, pasta, solicitação, arquivos) e **quem** faz cada parte (modelo dos subagentes, paralelismo); o **como** está aqui.
+Estas regras valem para **toda** análise, agendada ou pedida na conversa. A rotina de agendamento só diz **o que** analisar (UF, ano, pasta, solicitação, arquivos) e, se quiser, troca o modelo de um papel; o **como**, inclusive quem faz cada parte, está aqui e em `GESTAO-DA-SESSAO.md`.
 
 ## 1. Evidência e limites
 
@@ -15,12 +15,16 @@ Estas regras valem para **toda** análise, agendada ou pedida na conversa. A rot
 - **Não existem decisões gerais** (tipos `decisao` ou `conflito` na fila). Se a dúvida for uma regra que vale para outras análises, o analista a registra na base de conhecimento (aba Conhecimento do painel). O agente nunca grava na base de conhecimento.
 - Homologação do referencial ICE, regra do template e códigos do ICE são **configuração única** da Qualidade: cite-as nas observações, nunca como item da fila.
 
-## 3. Trabalho com subagentes
+## 3. Orquestrador e time de subagentes
 
-- O agente principal planeja, delega, **valida o processo e o resultado** e decide se cada etapa segue.
-- O prompt de cada subagente é **completo e fechado**: arquivos exatos, ferramenta exata, o que devolver (uma linha por item, "ok" ou "erro: ..."). O subagente não decide nada de conteúdo.
+O detalhe está em `GESTAO-DA-SESSAO.md` (nesta pasta) e nas fichas de `papeis/`.
+
+- O agente principal é o **orquestrador**: recebe a solicitação, monta o quadro de tarefas da sessão (`<pasta>/tarefas.md`: objetivo, entradas, critério de pronto e formato de entrega de cada tarefa), entrega cada tarefa a um subagente, **confere a entrega**, decide se a etapa segue e consolida o resultado. Ele **não executa** as tarefas: só roda os comandos de conferência.
+- Quem executa é o time, pela ficha do papel: coletor de entradas, executor do programa, leitor de imagens, transcritor da matriz e operador do Notion em **`haiku`**; avaliador de orientações em **`sonnet`** (única tarefa que exige julgamento).
+- Cada tarefa é **pequena e alcançável**: um resultado, entradas completas, tamanho de uma passada (até 8 imagens, um lote de orientações, uma subpasta, até 2 lotes do Notion).
+- O prompt de cada subagente é **completo e fechado**: as regras comuns, a ficha e o cartão da tarefa, com arquivos exatos, ferramenta exata e o que devolver (uma linha por item, "ok" ou "erro: ..."). O subagente não decide nada de conteúdo.
 - Subagente que copia dados copia **exatamente**: sem resumir, traduzir ou corrigir.
-- O agente principal **nunca confia só no relato** do subagente: confere com o programa (hash, `esteira`, `orientacoes-conferir`) ou com o SQL de conferência do Notion.
+- O orquestrador **nunca confia só no relato** do subagente: confere com o programa (hash, `esteira`, `orientacoes-conferir`) ou com o SQL de conferência do Notion. Entrega que não passa volta ao time com a lista de problemas; na segunda devolução, a tarefa fica bloqueada e o item vira pendência com o motivo. O orquestrador nunca faz ele mesmo o trabalho devolvido.
 
 ## 4. Validar o resultado antes de gravar
 
@@ -40,7 +44,7 @@ O painel só lê das cinco bases de resultados: **toda análise grava nelas e co
 1. **Execução:** `py -3 -I <plugin>/scripts/quality/notion_linhas.py execucao --pasta <pasta> --solicitacao <URL da solicitação> --obs-agente <pasta>\notion\obs_agente.txt`.
    Crie a página com `notion-create-pages`, parent `{"data_source_id": "4223eb42-d128-8159-8ae8-000bce611135"}` e as propriedades de `<pasta>\notion\execucao.json`. Guarde a URL devolvida. Se já existir execução com o mesmo título, **não** crie outra: use uma revisão nova (`r2`) ou pare e registre.
 2. **Linhas filhas:** `py -3 -I <plugin>/scripts/quality/notion_linhas.py filhas --pasta <pasta> --exec-url <URL da execução> --lote 25` gera `lote_NN_<base>.json` e `indice.json`.
-3. **Envio:** cada lote vai com `notion-create-pages`, com o `data_source_id` e o `pages` **exatamente** como estão no arquivo. A fila só tem itens de orientação e de componente; item `decisao`/`conflito` de plugin antigo fica em `indice.json["fora_da_fila"]` e não é gravado.
+3. **Envio** (operador do Notion, até 2 lotes por tarefa, em paralelo): cada lote vai com `notion-create-pages`, com o `data_source_id` e o `pages` **exatamente** como estão no arquivo. A fila só tem itens de orientação e de componente; item `decisao`/`conflito` de plugin antigo fica em `indice.json["fora_da_fila"]` e não é gravado.
 4. **Conferência caractere por caractere** (contagem não pega cópia errada; nada pode passar):
    1. Totais: rode o SQL de `indice.json` → `sql_conferencia` (`notion-query-data-sources`, modo SQL) e grave em `<pasta>\notion\res_totais.json`.
    2. Texto: para cada base, `notion_linhas.py sql --pasta <pasta> --qual orientacoes` (depois `componentes` e `fila`) e rode o SQL. Ele já leva a assinatura esperada de cada linha e **devolve só os problemas**: `falta`, `sobra`, `duplicada` ou `texto`. Vazio = base certa. Grave em `<pasta>\notion\res_texto_<base>.json`.

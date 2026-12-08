@@ -2,6 +2,16 @@
 
 Todas as mudanças relevantes deste plugin são registradas aqui.
 
+## [0.1.10] - 2026-12-08
+
+### Alterado
+- **O agente principal passa a ser o orquestrador da sessão** (pedido de 08/12/2026). Ele recebe a solicitação, monta o quadro de tarefas (`<pasta>/tarefas.md`, com objetivo, entradas, critério de pronto e formato de entrega de cada tarefa), entrega cada tarefa a um subagente, confere cada entrega com o programa e consolida o resultado. Ele não executa as tarefas: só roda os comandos de conferência (`esteira`, `orientacoes-conferir`, `revisao-fila`, `notion_linhas.py sql` e `conferir`, `notion-entregar`). Entrega que não passa volta ao time com a lista de problemas; na segunda devolução, a tarefa fica bloqueada e o item vira pendência com o motivo.
+- **Quem executa é o time:** coletor de entradas, executor do programa, leitor de imagens, transcritor da matriz e operador do Notion em `haiku`; avaliador de orientações em `sonnet` (única tarefa que exige julgamento). A skill `analisar`, as regras de trabalho, o manual técnico (`resultado-qualidade`) e a skill `sip` (documento inteiro) dizem a ficha de cada tarefa.
+
+### Adicionado
+- `skills/analisar/GESTAO-DA-SESSAO.md`: o protocolo do orquestrador (quadro de tarefas, tarefa alcançável, entrega, conferência, devolução, consolidação).
+- `skills/analisar/papeis/`: as fichas de papel do time (`_comum.md`, `coletor-entradas.md`, `executor-programa.md`, `leitor-imagens.md`, `transcritor-matriz.md`, `avaliador-orientacoes.md`, `operador-notion.md`). São instruções passadas no prompt de cada subagente; o plugin continua sem a pasta `agents/` (SPEC-001, REQ-SRF-03).
+
 ## [0.1.9] - 2026-12-08
 
 ### Quebra de compatibilidade
