@@ -193,6 +193,9 @@ def _component_row(result: dict, c: dict, classes: list, relation: list) -> dict
               for s in QR.SERIES if cells[s].get("faixa")]
     if ranges:
         notes.append("Faixas: " + "; ".join(ranges) + ".")
+    decided = [f"{s[-1]}ª série: {cells[s]['motivo']}" for s in QR.SERIES if cells[s]["status"] == "verificado" and "Base de conhecimento" in (cells[s]["motivo"] or "")]
+    if decided:
+        notes.append("Valor da faixa decidido pela base de conhecimento — " + "; ".join(decided) + ".")
     if any((cells[s].get("evidencia") or {}).get("metodo") == "interpretacao_ia" for s in QR.SERIES):
         notes.append("Aulas lidas de imagem por IA, não verificadas pelo programa.")
     absent = [f"{s[-1]}ª" for s in QR.SERIES if cells[s]["status"] == "ausente_na_fonte"]
@@ -229,14 +232,13 @@ def _element_rows(result: dict, relation: list) -> list:
     return rows
 
 
-def _queue_type(gid: str) -> str:
-    if gid.startswith("G-CONFLITO"):
-        return "conflito"
-    if gid.startswith(("G-COMPONENTE", "G-CLASSIFICACAO")):
-        return "componente"
-    if gid.startswith(("G-ORIENTACAO", "G-ORIENTACOES")):
-        return "orientacao"
-    return "decisao"
+QUEUE_TYPES = ("orientacao", "componente")  # since 07/12/2026: no 'decisao' / 'conflito' rows (decisions go to the knowledge base)
+
+
+def _queue_type(g: dict) -> str:
+    if g.get("tipo") not in QUEUE_TYPES:
+        raise NotionOutputError("TIPO_DE_FILA_INVALIDO", f"Tarefa {g['id']} sem tipo orientacao/componente: a fila não abre decisões gerais.")
+    return g["tipo"]
 
 
 def _queue_rows(result: dict, relation: list) -> list:
@@ -248,7 +250,7 @@ def _queue_rows(result: dict, relation: list) -> list:
         items = "; ".join(i["referencia"] for i in g["itens"][:40]) + ("; …" if len(g["itens"]) > 40 else "")
         where = g["referencias"] + (["Células: " + "; ".join(g["celulas"])] if g["celulas"] else [])
         rows.append({"Item": _text(f"{g['ordem']:02d} · {g['titulo']}", 200), "Referência": row_key(result, g["id"]), "Ordem": g["ordem"],
-                     "Prioridade": g["prioridade"], "Tipo": _queue_type(g["id"]), "O que decidir": _text(action),
+                     "Prioridade": g["prioridade"], "Tipo": _queue_type(g), "O que decidir": _text(action),
                      "Motivos": _text(f"{g['causa']} Itens detalhados ({len(g['itens'])}): {items}." + ("" if g["confirmacao_individual"] else
                                       " Decisão única por requisito de negócio.") + " Confirmar a tarefa não confirma cada valor dela."),
                      "Onde (evidência)": _text("; ".join(where)), "UF": e["uf"], "Ano": e["ano"], "Execução": relation})
@@ -267,6 +269,10 @@ def _execution_row(result: dict, state: dict) -> dict:
         obs.append(f"Matriz (elementos) sem linhas nesta execução: {(rs['motivo'] or rs['status']).rstrip('.')}.")
     if blocking:
         obs.append("Pendências que impedem o status completo: " + ", ".join(blocking) + ".")
+    if grouped["configuracao"]:
+        obs.append("Configuração da Qualidade (uma vez, fora da fila): " + ", ".join(c["codigo"] for c in grouped["configuracao"]) + ".")
+    if grouped["entradas"]:
+        obs.append("Arquivos de entrada com problema: " + ", ".join(c["codigo"] + (f" ({c['fonte_id']})" if c["fonte_id"] else "") for c in grouped["entradas"]) + ".")
     return {"Execução": execution_title(result), "UF": e["uf"], "Ano": e["ano"], "Revisão": e["revisao"], "Modalidade": "propedêutico 9h",
             "Motor": f"{e['motor_versao']} · plugin {state.get('versao_plugin') or QR.plugin_version()}",
             "Status Claude": e["status"] if e["status"] in ("parcial", "completo") else "erro",
@@ -325,12 +331,16 @@ def execution_body(result: dict) -> str:
         rs = m["resumo_por_elemento"]
         L.append(f"- Resumo por elemento: {rs['status'].replace('_', ' ')}. {rs['motivo'] or ''}".rstrip())
     grouped = QR.grouped_review_queue(result)
-    L += ["", "## Decisões gerais (antes de validar)", ""]
-    general = [g for g in grouped["grupos"] if _queue_type(g["id"]) == "decisao"]
-    L += [f"- [ ] **{g['titulo']}** — {g['acao']}" for g in general] or ["Nenhuma."]
-    L += ["", "## Conflitos do cruzamento", ""]
+    L += ["", "## Configuração da Qualidade (uma vez, fora da fila)", ""]
+    L += [f"- [ ] **{c['codigo']}** — {c['acao']}" for c in grouped["configuracao"]] or ["Nada a configurar."]
+    if grouped["entradas"]:
+        L += ["", "## Arquivos de entrada com problema", ""]
+        L += [f"- {c['codigo']}{' (' + c['fonte_id'] + ')' if c['fonte_id'] else ''}: {c['acao']} {c['detalhe']}" for c in grouped["entradas"]]
+    L += ["", "## Cruzamento (cada caso aberto está no componente que ele afeta, na fila)", ""]
     conflicts = result["consistencia"]["conflitos"]
-    L += [f"- [{c['gravidade']}] {c['codigo']} — {c['entidade']}: {c['detalhe']}" for c in conflicts] or ["Nenhum conflito."]
+    L += [f"- [{c['gravidade']}] {c['codigo']} — {c['entidade']}: {c['detalhe']}" + ("" if c["resolucao_pendente"] else " (resolvido)") for c in conflicts] or ["Nenhum conflito."]
+    L += ["", "Decisões que mudam uma orientação ou a matriz e valem para outras análises vão para a base de conhecimento do agente "
+          "(só registros aprovados orientam o agente); não há decisões gerais na fila."]
     mt = result["metricas"]
     L += ["", "## Cobertura", ""]
     for key, label in (("cobertura_documental", "Documental"), ("cobertura_matriz", "Matriz"), ("cobertura_orientacoes", "Orientações")):

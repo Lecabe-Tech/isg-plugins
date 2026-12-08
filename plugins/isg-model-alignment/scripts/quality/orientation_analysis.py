@@ -37,6 +37,9 @@ class OrientationError(Exception):
         self.message = message
 
 
+APPLICABILITY_DOUBT = "Aplicabilidade do código não definida"
+
+
 def reconcile(refs: dict, manifest: dict) -> dict:
     """{'codigos': schema block, 'avaliar': {kind: [{codigo, texto}]}, 'aplicaveis': {kind: set|None}}."""
     ice = {k: {c["codigo"]: c for c in refs["ice"]["codigos"][k]} for k in TYPES}
@@ -151,6 +154,13 @@ def _state(run_dir: Path) -> tuple:
     inv = RUN.load_inventory(run_dir)
     refs = TR.load_references(run_dir)
     manifest = RUN.load_manifest(run_dir)
+    if not manifest.get("aplicabilidade_codigos"):  # an approved record of the knowledge base defines the applicable codes
+        import conhecimento as KB
+
+        apps = KB.applications(run_dir, "codigos_aplicaveis")
+        if apps:
+            a = apps[-1]
+            manifest = {**manifest, "aplicabilidade_codigos": {**a["valor"], "aprovado_por": KB.cite(a), "data": a["aplicado_em"][:10]}}
     rec = reconcile(refs, manifest)
     known = {o["codigo"]: (k, o["texto"]) for k in TYPES for o in rec["avaliar"][k]}
     return inv, refs, manifest, rec, known
@@ -249,6 +259,11 @@ def section(run_dir: Path) -> tuple:
     def p(code, detail, block=True):
         pend.append({"codigo": code, "frente": "orientacoes", "detalhe": detail, "fonte_id": None, "bloqueia_completude": block})
     lists, compl = {}, {}
+    c = rec["codigos"]
+    doubt = {}  # applicability not settled by the Quality team or the knowledge base: the doubt stays in each orientation
+    if c["status"] == "nao_reconciliado" and any(refs["ice"]["codigos"][k] for k in TYPES):  # an ICE without codes is a configuration gap
+        doubt.update({x: f"{APPLICABILITY_DOUBT}: o código está só no template, não no referencial ICE" for x in c["somente_template"]})
+        doubt.update({x: f"{APPLICABILITY_DOUBT}: o código está só no referencial ICE, não no template" for x in c["somente_ice"]})
     for k, tipo in TYPES.items():
         rows = []
         for o in rec["avaliar"][k]:
@@ -256,6 +271,9 @@ def section(run_dir: Path) -> tuple:
             if r is None:
                 r = {"presenca": None, "status": "nao_avaliado", "justificativa": "", "evidencias": [], "fontes_verificadas": [], "revisar": False,
                      "confianca": None, "origem": "nao_avaliado", "pendencias": ["ORIENTACAO_NAO_AVALIADA"], "motivos": []}
+            if o["codigo"] in doubt:
+                r = {**r, "revisar": True, "motivos": list(r["motivos"]) + [doubt[o["codigo"]] + " — confirme se ele se aplica a esta UF; "
+                                                                             "a regra vai para a base de conhecimento"]}
             rows.append({"codigo": o["codigo"], "tipo": tipo, "texto_referencia": o["texto"], **r})
         lists[k] = rows
         sim = sum(r["presenca"] == "Sim" for r in rows)
@@ -274,7 +292,6 @@ def section(run_dir: Path) -> tuple:
         status = "nao_iniciada" if rows and not_eval == len(rows) else ("completa" if not motivos else "incompleta")
         compl[k] = {"status": status, "codigos_aplicaveis": rec["codigos"]["aplicaveis"][k], "codigos_avaliados": sim + nao, "sim": sim, "nao": nao,
                     "pendentes": pending, "nao_avaliados": not_eval, "revisar": sum(r["revisar"] for r in rows), "motivos": motivos}
-    c = rec["codigos"]
     if c["status"] == "nao_reconciliado":
         p("CODIGOS_NAO_RECONCILIADOS", "Os códigos do ICE e do template divergem (só no template: %s; só no ICE: %s) e não há mapeamento de aplicabilidade aprovado no manifesto."
           % (", ".join(c["somente_template"][:15]) or "nenhum", ", ".join(c["somente_ice"][:15]) or "nenhum"))

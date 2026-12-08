@@ -75,7 +75,11 @@ class RangeTest(unittest.TestCase):
         md = Path(r["resumo"]).read_text(encoding="utf-8")
         self.assertIn("| Língua Portuguesa | 4–5 |", md)
         self.assertIn("**não cabe**", md)
-        self.assertIn("VALOR_EM_FAIXA", [q["referencia"] for q in QR.review_queue(r["resultado"])])
+        q = QR.review_queue(r["resultado"])
+        self.assertNotIn("decisao", {i["tipo"] for i in q})
+        lp = next(i for i in q if i["referencia"] == "C001 Língua Portuguesa")  # the range stays in its component
+        self.assertIn("faixa", lp["decisao"])
+        self.assertTrue(any(m.startswith("VALOR_EM_FAIXA") for m in lp["motivos"]))
 
 
 def ice_folder(base: Path, versao="ICE 2026", aprovado=True, data="2026-11-10", name="ReferenciaisICE", file="ice.xlsx") -> Path:

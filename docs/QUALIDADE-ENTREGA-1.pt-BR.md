@@ -159,7 +159,7 @@ O `resultado_qualidade.v1.json` e o `resumo.md` continuam na pasta da execução
 
 | Tema | Regra |
 |---|---|
-| Comandos | `notion-iniciar` (confere a solicitação) → por base: `notion-linhas`, `notion-planejar` (criar / atualizar / manter, nunca apagar), gravação pelo conector, `notion-conferir` (releitura) → template (`publicar-*`) → `notion-entregar` (só então "Aguardando Validação"). Estado em `notion_saida.json`; retomada sem duplicar. |
+| Comandos | `notion-iniciar` (confere a solicitação) → as cinco bases por `notion_linhas.py` (`execucao`, `filhas`, gravação pelo conector, `sql`, `conferir` caractere por caractere; nunca apagar) → template (`publicar-*`) → `notion-entregar` (só então "Aguardando Validação"). Estado em `notion_saida.json`; retomada sem duplicar. |
 | Chaves | `<UF>-<ano>-<execução>-<item>` (ex.: `CE-2026-QUA13r1-AC1`). Duas execuções do mesmo estado e ano não colidem. O ID da solicitação é obrigatório no `manifesto-montar`. |
 | Campos humanos | Decisão humana, Classificação humana, Comentário analista, Validação humana (só "Aguardando" na criação), Status e Decisão registrada da fila: nunca gravados. Tarefa já fora de "Aberta" não é tocada. |
 | Matriz | Faixa e componente ausente ficam vazios no Notion, nunca zero. Elementos só com a regra do template homologada; sem ela, o motivo vai para a linha da execução. |

@@ -27,6 +27,7 @@ import notion_publish as NP  # noqa: E402
 import orientation_analysis as OA  # noqa: E402
 import quality_policy as QP  # noqa: E402
 import quality_result as QR  # noqa: E402
+import conhecimento as KB  # noqa: E402
 import quality_run as RUN  # noqa: E402
 import resultado_qualidade as CLI  # noqa: E402
 import second_pass as SP  # noqa: E402
@@ -65,6 +66,7 @@ def base_run(tmp: Path, name="run", change=None, matrix=None, confirm=True, **fi
     with patched_template(change or (lambda s: None)):
         manifest = FX.source_set(tmp / ("src-" + name), **fixture)
     RUN.start_run(manifest, run)
+    KB.register(run, [])  # knowledge base consulted: no approved record
     RUN.register_image_reading(run, "DOC-2:img1", "Organograma: direção, coordenação pedagógica e professores")
     MA.register(run, (matrix or proposal)(matrix_doc(run)))
     if confirm:
@@ -382,12 +384,22 @@ class GroupedQueueTest(Tmp):
         self.assertEqual(g["total_itens_detalhados"], len(detailed))
         covered = {i["ordem"] for x in g["grupos"] for i in x["itens"]}
         self.assertEqual(covered, {i["ordem"] for i in detailed})
-        conflicts = [x for x in g["grupos"] if x["id"].startswith("G-CONFLITO-")]
-        self.assertEqual(len(conflicts), 2)
-        self.assertTrue(all(len(x["itens"]) == 1 for x in conflicts))
+        self.assertEqual({x["tipo"] for x in g["grupos"]}, {"componente", "orientacao"})  # no general decisions (07/12/2026)
+        self.assertFalse([x for x in g["grupos"] if x["id"].startswith(("G-CONFLITO-", "G-HOMOLOGACAO-", "G-ENTRADA-"))])
+        mat = next(x for x in detailed if x["referencia"].startswith("C") and "Matemática" in x["referencia"])  # the conflict stays in its component
+        self.assertTrue(any("sintético" in m for m in mat["motivos"]))
+        rob = next(x for x in g["grupos"] if x["id"] == "G-COMPONENTE-C006")  # each conflict keeps its own component task
+        self.assertEqual(len(rob["itens"]), 1)
+        r2 = copy.deepcopy(r)  # a component named by another source but absent from the matrix: its own component task, not a general one
+        r2["consistencia"]["conflitos"].append(dict(r["consistencia"]["conflitos"][-1], codigo="NORMATIVO_VS_OFERTA", entidade="Eletivas"))
+        g2 = QR.grouped_review_queue(r2)
+        ele = next(x for x in g2["grupos"] if x["id"] == "G-COMPONENTE-ICE-ELETIVAS")
+        self.assertEqual((ele["tipo"], ele["titulo"]), ("componente", "Componente Eletivas"))
         faixa = next(x for x in g["grupos"] if x["id"] == "G-FAIXA")
         self.assertTrue(any("Língua Portuguesa, 1ª série" in c for c in faixa["celulas"]))
-        self.assertIn("G-SELECAO", [x["id"] for x in g["grupos"]])
+        self.assertIn("G-MATRIZ", [x["id"] for x in g["grupos"]])
+        self.assertEqual([c["codigo"] for c in g["configuracao"]], ["REFERENCIAL_NAO_HOMOLOGADO", "REGRA_NAO_HOMOLOGADA"][:len(g["configuracao"])]
+                         if g["configuracao"] else [])
         self.assertIn("G-ORIENTACAO-EL2", [x["id"] for x in g["grupos"]])
         self.assertEqual([x["id"] for x in g["grupos"]], [x["id"] for x in QR.grouped_review_queue(copy.deepcopy(r))["grupos"]])  # stable ids
         self.assertTrue(all(x["confirmacao_individual"] for x in g["grupos"] if x["id"] in ("G-FAIXA", "G-CLASSIFICACAO")))

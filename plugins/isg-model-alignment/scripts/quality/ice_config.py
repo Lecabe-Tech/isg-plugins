@@ -17,7 +17,10 @@ every run, recorded in the run manifest as `configuracao_ice` (never filled by t
     "minimo_total": 6, "ideal_total": 6}] — the minimum weekly load of each diversified component (ICE table 1), compared
     with the matrix in the cross-check (CARGA_ABAIXO_MINIMO);
   * `equivalencias_componentes`: [{"uf": "CE", "nome": "NTPPS", "classificacao": "Projeto de Vida"}] — approved name
-    equivalences, used as the classification basis "equivalencia_aprovada" (values read from images stay unverified).
+    equivalences, used as the classification basis "equivalencia_aprovada" (values read from images stay unverified);
+  * `regras_homologadas` (0.1.9): [{"formula_sha256": "<64 hex>", "data": "AAAA-MM-DD"}] — the template consolidation rules
+    the Quality team approved once, copied to every run manifest that has none. With the ICE homologation (`data` of the
+    manifesto_ice.json) this is a one-time configuration: neither becomes an item of the review queue any more.
 """
 from __future__ import annotations
 
@@ -101,6 +104,17 @@ def approved_rules(cfg: dict) -> dict:
             uf = str(e.get("uf") or "").strip().upper() or None
             rows.append({"uf": uf, "nome": str(e["nome"]).strip(), "classificacao": str(e["classificacao"]).strip(), "observacao": e.get("observacao")})
         out["equivalencias_componentes"] = rows
+    hom = cfg.get("regras_homologadas")
+    if hom is not None:
+        rows = []
+        for r in hom if isinstance(hom, list) else [None]:
+            sha = str((r or {}).get("formula_sha256") or "").strip().lower() if isinstance(r, dict) else ""
+            data = str(r.get("data") or cfg.get("data") or "").strip() if isinstance(r, dict) else ""
+            if not re.fullmatch(r"[0-9a-f]{64}", sha) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", data):
+                raise IceConfigError("ICE_CONFIG_INVALIDA", "Cada item de 'regras_homologadas' precisa de 'formula_sha256' (64 hex) e 'data' (AAAA-MM-DD).")
+            rows.append({"formula_sha256": sha, "aprovado_por": str(r.get("aprovado_por") or cfg.get("aprovado_por") or "").strip(), "data": data,
+                         "observacao": r.get("observacao")})
+        out["regras_homologadas"] = rows
     return out
 
 
@@ -132,7 +146,8 @@ def read_rules_file(path: str) -> dict:
     rec = rules_record({"versao": versao, "aprovado_por": str(cfg["aprovado_por"]).strip(), "data": str(cfg.get("data") or "").strip() or None,
                         "regras": approved_rules(cfg)})
     if not rec:
-        raise IceConfigError("ICE_SEM_REGRAS", f"{p} não traz codigos, carga_minima nem equivalencias_componentes.")
+        raise IceConfigError("ICE_SEM_REGRAS", f"{p} não traz codigos, carga_minima, equivalencias_componentes nem regras_homologadas.")
+
     return rec
 
 
@@ -213,8 +228,12 @@ def fill_manifest(manifest: dict, arg: str | None) -> dict:
                                              "observacao": f"referencial ICE configurado no plugin ({cfg['pasta']})"} for f in cfg["arquivos"]]
         if not m.get("homologacao_ice") and cfg["homologacao"]:
             m["homologacao_ice"] = cfg["homologacao"]
+    rules = dict(cfg.get("regras") or {})
+    approved = rules.pop("regras_homologadas", None)
+    if approved and not m.get("regras_homologadas"):  # one-time configuration, not a queue item
+        m["regras_homologadas"] = approved
     if not m.get("configuracao_ice"):
-        rec = rules_record(cfg)
+        rec = rules_record({**cfg, "regras": rules})
         if rec:
             m["configuracao_ice"] = rec
     return m

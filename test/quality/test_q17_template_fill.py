@@ -18,6 +18,7 @@ import document_normalizer as DN  # noqa: E402
 import esteira as ES  # noqa: E402
 import matrix_analysis as MA  # noqa: E402
 import quality_result as QR  # noqa: E402
+import conhecimento as KB  # noqa: E402
 import quality_run as RUN  # noqa: E402
 import template_fill as TF  # noqa: E402
 import template_rules as TR  # noqa: E402
@@ -93,6 +94,7 @@ class FillTest(unittest.TestCase):
         tmp = self.dir
         run = tmp / "run"
         RUN.start_run(FX.source_set(tmp / "src-run", range_note=True), run)
+        KB.register(run, [])
         RUN.register_image_reading(run, "DOC-2:img1", "Organograma sintético")
         MA.register(run, prop(matrix_doc(run)))
         CC.run(run)
