@@ -94,7 +94,11 @@ def cmd_manifesto_montar(args):
         import ice_config as ICE
 
         m["configuracao_ice"] = ICE.read_rules_file(args.config_ice)
+        approved = m["configuracao_ice"].pop("regras_homologadas", None)
+        if approved and not m.get("regras_homologadas"):  # one-time configuration of the template rule
+            m["regras_homologadas"] = approved
     SR.validate_manifest(m)
+
     out = Path(args.saida)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(m, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -463,8 +467,68 @@ def cmd_revisao_fila(args):
     if args.saida:
         Path(args.saida).write_text(json.dumps(q, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     lines = ["%d. %s (%s) — %s" % (i["ordem"], i["referencia"], i["tipo"], i["decisao"]) for i in q]
-    return emit(args, True, "revisao-fila", "FILA", "%d decisão(ões) para o analista, da mais importante para a menos importante (fila detalhada; "
-                "use --agrupada para a fila por tarefa)." % len(q), {"fila": q}, extra_text="\n".join(lines))
+    cfg, inp = QR.configuration_checks(data), QR.input_checks(data)
+    lines += ["", "Configuração da Qualidade (uma vez, fora da fila): " + (", ".join(c["codigo"] for c in cfg) or "nada")] if cfg else []
+    lines += ["Arquivos de entrada com problema (fora da fila): " + ", ".join(c["codigo"] for c in inp)] if inp else []
+    return emit(args, True, "revisao-fila", "FILA", "%d item(ns) para o analista, cada um numa orientação ou num componente da matriz, do mais importante para o menos "
+                "importante (fila detalhada; use --agrupada para a fila por tarefa)." % len(q), {"fila": q, "configuracao": cfg, "entradas": inp},
+                extra_text="\n".join(lines))
+
+
+# ---------------- knowledge base of the agent (decision of 07/12/2026) ----------------
+
+def cmd_conhecimento_consulta(args):
+    import conhecimento as KB
+    import quality_run as RUN
+
+    m = RUN.load_manifest(Path(args.pasta))
+    q = KB.query(m["uf"], m["ano"])
+    return emit(args, True, "conhecimento-consulta", "CONSULTA_PRONTA",
+                "Consulta (só leitura) dos registros APROVADOS da base de conhecimento para %s %s e para todas as UFs/anos. Rode-a com "
+                "notion-query-data-sources e grave o resultado com conhecimento-registrar." % (m["uf"], m["ano"]), q, extra_text=q["query"])
+
+
+def cmd_conhecimento_registrar(args):
+    import conhecimento as KB
+
+    if not args.resposta and not args.indisponivel:
+        return emit(args, False, "conhecimento-registrar", "USO_INCORRETO", "Informe o arquivo da resposta da consulta ou --indisponivel \"<motivo>\".", exit_code=EXIT_USAGE)
+    r = KB.register(Path(args.pasta), args.resposta or [], args.indisponivel)
+    if args.indisponivel:
+        return emit(args, True, "conhecimento-registrar", "CONHECIMENTO_INDISPONIVEL", "Registrado que a base de conhecimento não pôde ser lida (%s). "
+                    "A análise segue sem ela: toda dúvida fica na orientação ou no componente. Diga isso no relatório." % args.indisponivel, r)
+    extra = "\n".join("descartado: %s — %s" % (d["conhecimento"], d["motivo"]) for d in r["descartados"])
+    msg = ("Base de conhecimento registrada: %d registro(s) aprovado(s) para esta UF e ano; %d descartado(s). Leia cada um e, quando um registro "
+           "decidir uma questão, aplique-o com conhecimento-aplicar. Sem registro, a dúvida fica na orientação ou no componente." % (r["registros"], len(r["descartados"])))
+    if r["aplicacoes_removidas"]:
+        msg += " Aplicações removidas porque o registro deixou de estar aprovado: " + "; ".join(r["aplicacoes_removidas"]) + "."
+    return emit(args, True, "conhecimento-registrar", "CONHECIMENTO_REGISTRADO", msg, r, extra_text=extra)
+
+
+def cmd_conhecimento_aplicar(args):
+    import conhecimento as KB
+
+    try:
+        a = KB.apply(Path(args.pasta), args.registro, args.tema, args.alvo, args.valor)
+    except KB.KnowledgeError as e:
+        return emit(args, False, "conhecimento-aplicar", e.code, e.message)
+    except json.JSONDecodeError:
+        return emit(args, False, "conhecimento-aplicar", "VALOR_INVALIDO", "O --valor deste tema precisa ser um JSON válido.")
+    return emit(args, True, "conhecimento-aplicar", "CONHECIMENTO_APLICADO", "Aplicado (%s%s): %s. Rode cruzar e resultado de novo para refletir no resultado." % (
+        a["tema"], " — " + a["alvo"] if a["alvo"] else "", KB.cite(a)), a)
+
+
+def cmd_conhecimento_status(args):
+    import conhecimento as KB
+
+    s = KB.summary(Path(args.pasta))
+    if s.get("indisponivel"):
+        return emit(args, True, "conhecimento-status", "INDISPONIVEL", "A base de conhecimento não pôde ser lida nesta execução: %s." % s["indisponivel"], s)
+    if not s["consultada"]:
+        return emit(args, True, "conhecimento-status", "NAO_CONSULTADA", "A base de conhecimento ainda não foi consultada nesta execução (conhecimento-consulta).", s)
+    extra = "\n".join("%s%s: %s (%s)" % (a["tema"], " — " + a["alvo"] if a["alvo"] else "", a["titulo"], a["registro"]) for a in s["aplicacoes"])
+    return emit(args, True, "conhecimento-status", "CONSULTADA", "Base de conhecimento consultada em %s: %d registro(s) aprovado(s), %d aplicação(ões)." % (
+        s["consultada_em"], s["registros"], len(s["aplicacoes"])), s, extra_text=extra)
 
 
 # ---------------- second pass (reanálise) ----------------
@@ -700,6 +764,8 @@ HANDLERS = {
     "resultado": cmd_resultado, "validar": cmd_validar, "resumo": cmd_resumo, "paridade": cmd_paridade,
     "imagens": cmd_imagens, "tabela-pdf": cmd_tabela_pdf, "orientacoes-lotes": cmd_orientacoes_lotes, "orientacoes-conferir": cmd_orientacoes_conferir,
     "revisao-fila": cmd_revisao_fila, "sharepoint": cmd_sharepoint, "ice-padrao": cmd_ice_padrao,
+    "conhecimento-consulta": cmd_conhecimento_consulta, "conhecimento-registrar": cmd_conhecimento_registrar,
+    "conhecimento-aplicar": cmd_conhecimento_aplicar, "conhecimento-status": cmd_conhecimento_status,
     "manifesto-montar": cmd_manifesto_montar, "esteira": cmd_esteira, "template-preencher": cmd_template_preencher,
     "reanalise-planejar": cmd_reanalise_planejar, "reanalise-registrar": cmd_reanalise_registrar, "reanalise-matriz": cmd_reanalise_matriz,
     "reanalise-documento": cmd_reanalise_documento, "reanalise-concluir": cmd_reanalise_concluir,
@@ -800,6 +866,16 @@ def build_parser():
     sp.add_argument("--pasta", default="", help="pasta da execução (lê <pasta>/resultado_qualidade.v1.json)")
     sp.add_argument("--agrupada", action="store_true", help="fila por tarefa (causa, ação e fonte comum); sem a opção, a fila detalhada para auditoria")
     sp.add_argument("--saida", default="")
+    add("conhecimento-consulta")
+    sp = add("conhecimento-registrar")
+    sp.add_argument("resposta", nargs="?", default="", help="JSON devolvido pela consulta (notion-query-data-sources) da base de conhecimento")
+    sp.add_argument("--indisponivel", default="", help="motivo, quando a base não pôde ser lida (o conector não respondeu)")
+    sp = add("conhecimento-aplicar")
+    sp.add_argument("--registro", required=True, help="url do registro APROVADO que decide a questão")
+    sp.add_argument("--tema", required=True, choices=("matriz_vigente", "codigos_aplicaveis", "valor_faixa", "normativo_vs_oferta"))
+    sp.add_argument("--alvo", default="", help="componente (id ou nome) ou * — para valor_faixa e normativo_vs_oferta")
+    sp.add_argument("--valor", default=None, help="matriz_vigente: observação; codigos_aplicaveis: JSON; valor_faixa: maximo, minimo ou número; normativo_vs_oferta: tratamento")
+    add("conhecimento-status")
     sp = add("reanalise-planejar")
     sp.add_argument("--saida", required=True, help="pasta onde gravar os lotes da segunda passagem")
     sp.add_argument("--tamanho", type=int, default=35)

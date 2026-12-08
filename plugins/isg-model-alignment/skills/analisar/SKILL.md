@@ -11,6 +11,8 @@ Use estas instruções quando o usuário digitar `/isg-model-alignment:analisar`
 
 **A análise é independente do histórico do template.** Respostas Sim/Não, observações, classificações, cargas horárias, hora-aula e vigência que já estão no template (de qualquer ano ou UF) **não são evidência**. Só valem os documentos do estado (evidência) e o referencial ICE (critério). Você e os subagentes **não abrem** o template, resultados anteriores nem a paridade para decidir; o programa também recusa o template em `buscar` e `unidades`. A paridade só roda depois do resultado gravado, e nunca se ajusta o resultado ao histórico.
 
+**Regras de trabalho:** leia e siga `${CLAUDE_PLUGIN_ROOT}/skills/analisar/REGRAS-DE-TRABALHO.md` em toda análise, agendada ou não: evidência só dos originais, campos do analista, base de conhecimento em vez de decisão geral, subagentes, validação do resultado e gravação conferida nas bases de resultados do Notion.
+
 ## A esteira
 
 ```
@@ -81,11 +83,18 @@ Repita até a esteira terminar:
 
 A primeira linha da `esteira` diz a versão do plugin. Se não for a versão esperada pela rotina, pare e avise: não rode a análise com outra versão.
 
-Quando `concluida` for verdadeiro, vá para a entrega (item 2.4). **Não pare no meio para pedir decisões.** Faixa de valores, classificação duvidosa, conflito entre fontes, homologação, confirmação da matriz e documento citado que não veio viram pendências na fila de revisão.
+Quando `concluida` for verdadeiro, vá para a entrega (item 2.4). **Não pare no meio para pedir decisões.** Faixa de valores, classificação duvidosa, conflito entre fontes, confirmação da matriz e documento citado que não veio ficam como dúvida **na orientação ou no componente afetado** da fila de revisão.
+
+**Não há "decisões gerais" (regra de 07/12/2026).** Toda decisão que muda uma orientação ou a matriz e vale além desta análise mora na **base de conhecimento do agente** (Notion), que você consulta antes de decidir (etapa 1b). A fila só tem itens de orientação ou de componente; as dúvidas da matriz como um todo (vigência, hora-aula, totais) ficam no item "Matriz curricular". Homologação do referencial ICE, regra do template e códigos do ICE são **configuração única** da Qualidade (no `manifesto_ice.json`), nunca item da fila: só cite-as no relatório.
 
 ### 2.3 O que fazer em cada etapa
 
 1. **Entradas:** rode `iniciar "<pasta>/manifesto.json" --pasta "<pasta>/execucao"`. Acrescente `--referencial "<valor>"` se a opção do ICE estiver configurada e o manifesto não trouxer ICE.
+1b. **Base de conhecimento (antes de qualquer decisão):**
+   - Rode `conhecimento-consulta` e execute a consulta devolvida com `notion-query-data-sources` (modo SQL; **só leitura**). Grave a resposta num arquivo e rode `conhecimento-registrar <arquivo>`: só os registros **Aprovados** desta UF e ano (ou de todas) ficam.
+   - Leia cada registro. Quando um deles decidir uma questão desta análise, aplique-o com `conhecimento-aplicar --registro <url> --tema <tema> [--alvo ...] [--valor ...]`. Temas: `matriz_vigente` (a matriz selecionada é a vigente para a UF e o ano), `codigos_aplicaveis` (valor JSON com as listas de códigos), `valor_faixa` (alvo: componente ou `*`; valor: `maximo`, `minimo` ou o número, que tem de ser um dos extremos impressos) e `normativo_vs_oferta` (alvo: componente do ICE ou `*`; valor: o tratamento). O programa aplica e cita o registro.
+   - Registro que não decide claramente a questão **não** é aplicado. Sem registro, não invente regra nem peça decisão geral: a dúvida fica na orientação ou no componente, com o motivo e onde procurar, e o analista registra a regra na base de conhecimento depois (aba Conhecimento do painel). Nunca grave na base de conhecimento.
+   - Se o conector do Notion não responder, registre com `conhecimento-registrar --indisponivel "<motivo>"`, siga sem a base e diga isso no relatório.
 2. **Imagens:** rode `imagens`. Leia **só as imagens diferentes**; as marcadas com `mesma_imagem_que` recebem a leitura automaticamente.
    - Se houver mais de 8 imagens diferentes, divida a lista em lotes de cerca de 8 e entregue cada lote a um subagente, em paralelo.
    - Cada leitura vai em `<pasta>/leituras/<unidade>.md`, com:
@@ -99,7 +108,7 @@ Quando `concluida` for verdadeiro, vá para a entrega (item 2.4). **Não pare no
    - Transcreva a matriz propedêutica de 9h linha por linha.
    - Faixa entra como faixa. Registre `totais_fonte` e o documento oficial citado, se houver.
    - Grave com `matriz-registrar`. Se um total impresso não fechar, releia a fonte: costuma ser linha que faltou.
-   - **Não rode `matriz-confirmar`**: a confirmação é do analista e fica na fila de revisão.
+   - **Não rode `matriz-confirmar`**: a confirmação é do analista e fica no item "Matriz curricular" da fila, salvo registro aprovado da base de conhecimento aplicado com `conhecimento-aplicar --tema matriz_vigente`.
 4. **Orientações:**
    - Rode `orientacoes-codigos` e depois `orientacoes-lotes --saida "<pasta>/lotes"`.
    - Entregue **um lote por subagente, em paralelo**. Cada um lê só `documentos.md`, `INSTRUCOES.md` e o próprio lote, e grava `<pasta>/lotes/propostas_<lote>.json`.
@@ -139,14 +148,12 @@ Termine dizendo que o template enviado e a base central não foram alterados. Na
 
 ### 2.5 Saída no Notion (a única entrega)
 
-Grave **nesta ordem**, cada base conferida antes da próxima. O programa monta as linhas e confere a releitura; você grava pelo conector do Notion. Em cada passo, mostre o `message`.
+Grave **nesta ordem**. O programa monta as linhas e confere; você grava pelo conector do Notion. Em cada passo, mostre o `message`.
 
 1. **Iniciar:** grave em JSON a solicitação lida pelo conector — `{"page_id", "id_solicitacao", "uf", "ano", "status"}` — e rode `notion-iniciar --pagina-json <arquivo>`. Se a página não for a solicitação desta execução, **pare**: nada foi gravado.
-2. **Para cada base**, na ordem `execucao` → `orientacoes` → `componentes` → `elementos` → `fila`:
-   1. leia pelo conector as linhas **desta execução** já existentes na base (pela relação "Execução" ou pelo prefixo da chave `<UF>-<ano>-<execução>-`; na execução, pelo título `UF ano — ID`) e grave em JSON `[{"page_id", "propriedades": {...}}]` (vazio na primeira vez);
-   2. `notion-planejar --base <base> --existentes <json> --saida <plano.json>`: ele diz o que **criar**, **atualizar** e **manter**. Grave com o conector exatamente as propriedades listadas: nunca "Decisão humana", "Classificação humana", "Comentário analista", "Validação humana" (só "Aguardando" na criação) nem o "Status"/"Decisão registrada" da fila. Tarefa da fila que o analista já tirou de "Aberta" vem como **bloqueada**: não mexa. Linha **obsoleta** não é apagada: avise o analista;
-   3. na execução, escreva no **corpo da página** o texto `corpo` de `notion-linhas --base execucao` (fontes DOC-n, matriz, decisões gerais, conflitos, cobertura; mais a paridade, se houve);
-   4. **releia** as linhas da execução nessa base e rode `notion-conferir --base <base> --relidas <json>`. Só siga para a próxima base com `BASE_CONFERIDA`. "Matriz (elementos)" fica sem linhas enquanto a regra do template não for homologada (o motivo vai na linha da execução): rode `notion-conferir` com a lista vazia.
+2. **As cinco bases de resultados** (execução, orientações, componentes, elementos, fila): siga a **seção 5 de `REGRAS-DE-TRABALHO.md`** (`scripts/quality/notion_linhas.py`: `execucao`, `filhas`, envio dos lotes, `sql` e `conferir` caractere por caractere; corrija só os campos diferentes, nunca reenvie um lote inteiro). Nunca grave "Decisão humana", "Classificação humana", "Comentário analista", "Validação humana" (só "Aguardando" na criação) nem o "Status"/"Decisão registrada" da fila.
+   - Na página da execução, escreva no **corpo** o texto `corpo` de `notion-linhas --base execucao` (fontes DOC-n, matriz, configuração da Qualidade, cruzamento, cobertura; mais a paridade, se houve).
+   - Quando `conferir` devolver `"ok": true`, ele marca as cinco bases como conferidas para o `notion-entregar` (campo `estado_notion`). Sem isso, não siga.
 3. **Template preenchido** na solicitação, sem perder anexos anteriores:
    1. `publicar-preparar --pagina <page_id> --solicitacao <ID>` (se responder `JA_PUBLICADO`, não envie de novo);
    2. leia a página e rode `publicar-pagina --pagina-json` com `{"page_id", "id_solicitacao", "uf", "ano", "status", "template_preenchido": [{"nome", "id"}]}`;
@@ -154,7 +161,7 @@ Grave **nesta ordem**, cada base conferida antes da próxima. O programa monta a
    4. `publicar-propriedades --pagina-json <página relida>` e grave "Template Preenchido" com o conector;
    5. releia a página e rode `publicar-confirmar --pagina-json`. "Link Template Preenchimento" (a entrada) nunca é alterado.
 4. **Entregar:** releia o Status da solicitação e rode `notion-entregar --status-atual "<status>"`. Só com `ENTREGA_CONFERIDA` mude o Status para **"Aguardando Validação"** (o programa diz se pode; nunca regride uma solicitação já em "Aguardando Validação" ou "Concluído").
-5. **Falhas:** se o conector recusar uma escrita, rode `notion-falha --base <base> --codigo ... --mensagem ...` (ou `publicar-falha` no template), mantenha a pasta e diga ao analista o que ficou pendente. A retomada repete `notion-planejar` com as linhas relidas e **não duplica** nada. **Nunca diga que gravou sem `notion-conferir` e `notion-entregar`.**
+5. **Falhas:** se o conector recusar uma escrita, rode `notion-falha --base <base> --codigo ... --mensagem ...` (ou `publicar-falha` no template), mantenha a pasta e diga ao analista o que ficou pendente. A retomada usa o SQL de texto: `falta` cria só a linha que falta, nada é duplicado. **Nunca diga que gravou sem `conferir` com `"ok": true` e `notion-entregar`.**
 
 Nunca grave no campo "Resultado JSON" da solicitação, não anexe o JSON, o `resumo.md`, ZIP de evidências nem arquivo de paridade.
 

@@ -64,7 +64,8 @@ class ReviewQueueTest(unittest.TestCase):
             self.assertEqual([i["ordem"] for i in q], list(range(1, len(q) + 1)))
             self.assertEqual(q[0]["prioridade"], min(i["prioridade"] for i in q))
             refs = [i["referencia"] for i in q]
-            self.assertTrue(any(r.startswith("NORMATIVO_VS_OFERTA") for r in refs))
+            self.assertIn("ICE Química", refs)  # "the ICE requires it, the matrix does not offer it" stays in that component
+            self.assertEqual({i["tipo"] for i in q}, {"orientacao", "componente"})  # no general decisions (07/12/2026)
             self.assertLess(refs.index("EL2"), refs.index("AC1"))  # pending before low-confidence decided
             self.assertTrue(all(i["decisao"] for i in q))
             self.assertIn("## Fila de revisão", QR.summary_md(res))

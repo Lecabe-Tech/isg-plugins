@@ -28,6 +28,7 @@ import quality_run as RUN
 
 TITLES = {
     "entradas": "Ler as entradas (estado, template, ICE)",
+    "conhecimento": "Consultar a base de conhecimento do agente (só registros aprovados)",
     "imagens": "Ler os trechos em imagem",
     "matriz": "Transcrever e classificar a matriz de 9h",
     "orientacoes": "Avaliar as orientações do ICE",
@@ -39,6 +40,7 @@ TITLES = {
 }
 NEXT = {
     "entradas": "manifesto-montar → iniciar",
+    "conhecimento": "conhecimento-consulta → notion-query-data-sources (só leitura) → conhecimento-registrar → conhecimento-aplicar (registro aprovado que decide uma questão)",
     "imagens": "imagens → ler cada imagem diferente (em lotes, com subagentes) → imagem-registrar",
     "matriz": "matriz-candidatas → tabela-pdf (se for PDF) → matriz-registrar",
     "orientacoes": "orientacoes-codigos → orientacoes-lotes → subagentes por lote → orientacoes-conferir → orientacoes-registrar",
@@ -46,7 +48,7 @@ NEXT = {
     "cruzamento": "afirmacoes-registrar (se algum documento afirmar carga ou oferta) → cruzar",
     "resultado": "resultado → revisao-fila --agrupada",
     "template": "template-preencher",
-    "publicacao": "notion-iniciar → por base (execucao, orientacoes, componentes, elementos, fila): notion-linhas, notion-planejar, conector, notion-conferir → publicar-* (template) → notion-entregar",
+    "publicacao": "notion-iniciar → notion_linhas.py execucao/filhas, conector, sql, conferir (REGRAS-DE-TRABALHO.md seção 5) → publicar-* (template) → notion-entregar",
 }
 
 
@@ -63,12 +65,22 @@ def status(run_dir: Path) -> dict:
     inv_path = run_dir / "inventario.json"
     if not inv_path.exists():
         add("entradas", "pendente", "Execução ainda não iniciada nesta pasta.")
-        for k in ("imagens", "matriz", "orientacoes", "reanalise", "cruzamento", "resultado", "template"):
+        for k in ("conhecimento", "imagens", "matriz", "orientacoes", "reanalise", "cruzamento", "resultado", "template"):
             add(k, "pendente", "Depende das entradas.")
         return _close(stages)
     inv = RUN.load_inventory(run_dir)
     pend_in = sum(len(f["pendencias"]) for f in inv["fontes"]) + len(inv["pendencias"])
-    add("entradas", "feita", f"{len(inv['fontes'])} documento(s) lido(s); {pend_in} pendência(s) de entrada (vão para a fila de revisão).")
+    add("entradas", "feita", f"{len(inv['fontes'])} documento(s) lido(s); {pend_in} pendência(s) de entrada.")
+
+    import conhecimento as KB
+
+    kb = KB.summary(run_dir)
+    if kb["consultada"]:
+        add("conhecimento", "feita", f"Consultada em {kb['consultada_em']}: {kb['registros']} registro(s) aprovado(s), {len(kb['aplicacoes'])} aplicado(s).")
+    elif kb.get("indisponivel"):
+        add("conhecimento", "feita", f"Base de conhecimento indisponível ({kb['indisponivel']}): a análise seguiu sem ela; diga isso no relatório.")
+    else:
+        add("conhecimento", "pendente", "Base de conhecimento ainda não consultada: consulte antes de decidir (sem registro, a dúvida fica na orientação ou no componente).")
 
     imgs = RUN.pending_images(run_dir)
     unique = sum(1 for p in imgs if not p["mesma_imagem_que"])
@@ -101,7 +113,8 @@ def status(run_dir: Path) -> dict:
     sp = SP.status(run_dir)
     add("reanalise", sp["estado"], sp["detalhe"])
 
-    fronts = max(_mtime(run_dir / "matriz.json"), _mtime(run_dir / "orientacoes.json"), _mtime(run_dir / "afirmacoes.json"), _mtime(run_dir / SP.FILE))
+    fronts = max(_mtime(run_dir / "matriz.json"), _mtime(run_dir / "orientacoes.json"), _mtime(run_dir / "afirmacoes.json"), _mtime(run_dir / SP.FILE),
+                 _mtime(run_dir / KB.FILE))
     cons = run_dir / "consistencia.json"
     add("cruzamento", "feita" if cons.exists() and _mtime(cons) >= fronts else "pendente",
         "Cruzamento feito depois da última mudança nas frentes." if cons.exists() and _mtime(cons) >= fronts else

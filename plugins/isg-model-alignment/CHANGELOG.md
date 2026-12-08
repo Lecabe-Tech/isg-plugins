@@ -2,6 +2,21 @@
 
 Todas as mudanças relevantes deste plugin são registradas aqui.
 
+## [0.1.9] - 2026-12-08
+
+### Quebra de compatibilidade
+- **A fila de revisão não tem mais decisões gerais** (tipos `decisao` e `conflito`), por decisão de 07/12/2026. Todo item é de uma **orientação** ou de um **componente** da matriz. Um resultado gerado por versão anterior não passa mais na validação (a contagem da fila mudou): gere o resultado de novo (`resultado`).
+
+### Alterado
+- **Base de conhecimento do agente antes de decidir.** Nova etapa da esteira ("conhecimento"): `conhecimento-consulta` devolve a consulta só de leitura dos registros **Aprovados** da base "Base de conhecimento do agente" (Notion) para a UF e o ano; `conhecimento-registrar` guarda o resultado na execução (descarta Em revisão, Arquivado e outra UF/ano); `conhecimento-aplicar` registra que um registro decide uma questão, citando-o. Temas: `matriz_vigente`, `codigos_aplicaveis`, `valor_faixa` (só um dos extremos impressos na fonte) e `normativo_vs_oferta`. Sem conector, `conhecimento-registrar --indisponivel "<motivo>"`.
+- **Sem registro, a dúvida fica no item afetado:** faixa no componente (com onde procurar), "o ICE prevê, a matriz não oferece" no componente (`ICE <nome>` quando ele não está na matriz), outros conflitos no componente, aplicabilidade de código em cada orientação (só quando ICE e template têm códigos e divergem), e vigência, hora-aula e totais no item único "Matriz curricular".
+- **Configuração única, fora da fila:** `REFERENCIAL_NAO_HOMOLOGADO`, `REGRA_NAO_HOMOLOGADA`, `REGRA_DESCONHECIDA` e `CODIGOS_NAO_IDENTIFICADOS` aparecem em "Configuração da Qualidade" (resumo, observações e corpo da execução no Notion). `manifesto_ice.json` aceita `regras_homologadas` (impressão digital e data), copiadas para cada manifesto. Problemas de arquivos de entrada (`FONTE_AUSENTE`, `ACESSO_NEGADO`, `FORMATO_NAO_SUPORTADO`) também saem da fila e vão para as observações.
+- Fila agrupada: grupos `G-MATRIZ` (antes `G-SELECAO` e `G-HORA_AULA`) e `G-COMPONENTE-…`; acabaram `G-HOMOLOGACAO-…`, `G-ENTRADA-…` e `G-CONFLITO-…`. Cada grupo traz `tipo`. A base "Fila de revisão" recusa gravar tipo diferente de `orientacao` ou `componente`.
+- **Regras de trabalho no plugin** (`skills/analisar/REGRAS-DE-TRABALHO.md`): evidência só dos originais; arquivo ausente ou acima de 10 MiB vira pendência e a análise segue; campos do analista nunca gravados; base de conhecimento em vez de decisão geral; subagentes com prompt fechado e conferidos; validação do resultado (`obs_agente.txt`); gravação nas cinco bases de resultados com conferência caractere por caractere (corrigir só os campos diferentes, nunca reenviar um lote inteiro). A rotina de agendamento só diz o que analisar e quem faz cada parte.
+
+### Adicionado
+- `scripts/quality/notion_linhas.py` (antes fora do plugin): `execucao`, `filhas` (lotes para o conector), `sql` (conferência de totais e de texto) e `conferir`. Com `conferir` ok, as cinco bases ficam marcadas como conferidas para o `notion-entregar`. A referência de cada item da fila termina em `-ORIENTACAO-<código>`, `-COMPONENTE-<id>`, `-COMPONENTE-MATRIZ` ou `-COMPONENTE-ICE-<NOME>`, como o painel procura.
+
 ## [0.1.8] - 2026-11-25
 
 ### Quebra de compatibilidade

@@ -295,6 +295,11 @@ def summary_md(r: dict) -> str:
     L += ["", "A fila detalhada (um item por campo, para auditoria) sai com "
           "`revisao-fila resultado_qualidade.v1.json --saida revisao-detalhada.json`; a agrupada, com "
           "`revisao-fila resultado_qualidade.v1.json --agrupada --saida revisao-agrupada.json`."]
+    L += ["", "## Configuração da Qualidade (uma vez, fora da fila)", ""]
+    L += [f"- **{c['codigo']}**: {c['acao']} ({c['detalhe']})" for c in grouped["configuracao"]] or ["Nada a configurar."]
+    if grouped["entradas"]:
+        L += ["", "## Arquivos de entrada com problema (fora da fila)", ""]
+        L += [f"- **{c['codigo']}**{' (' + c['fonte_id'] + ')' if c['fonte_id'] else ''}: {c['acao']} {c['detalhe']}" for c in grouped["entradas"]]
     L += ["", "## Pendências", ""]
     L += [f"- {'**' if p['bloqueia_completude'] else ''}{p['codigo']}{'**' if p['bloqueia_completude'] else ''} ({p['frente']}): {p['detalhe']}" for p in r["pendencias"]] or ["Nenhuma."]
     mt = r["metricas"]
@@ -305,69 +310,146 @@ def summary_md(r: dict) -> str:
     return "\n".join(L) + "\n"
 
 
-DECISION_PENDING = {
-    "MATRIZ_NAO_CONFIRMADA": "Confirmar se a matriz selecionada é a propedêutica de 9h vigente (comando matriz-confirmar).",
-    "REGRA_NAO_HOMOLOGADA": "A Qualidade decide se aprova a regra de consolidação do template (registrar a impressão digital em regras_homologadas).",
-    "REGRA_DESCONHECIDA": "A Qualidade decide como tratar fórmulas do template fora do padrão conhecido.",
-    "REFERENCIAL_NAO_HOMOLOGADO": "A Qualidade registra a homologação do referencial ICE usado (versão, quem aprovou, data).",
-    "CODIGOS_NAO_RECONCILIADOS": "A Qualidade define os códigos de orientação aplicáveis (aplicabilidade_codigos).",
+# One-time configuration of the Quality team (decision of 07/12/2026): checks that change no number of the analysis. They
+# are never items of the review queue; they are listed apart (summary, run row) until configured once.
+CONFIG_CHECKS = {
+    "REFERENCIAL_NAO_HOMOLOGADO": "Registrar uma única vez a homologação do referencial ICE no manifesto_ice.json da pasta configurada (versão, aprovado_por e data).",
+    "REGRA_NAO_HOMOLOGADA": "Registrar uma única vez a regra de consolidação do template em regras_homologadas do manifesto_ice.json (impressão digital e data).",
+    "REGRA_DESCONHECIDA": "Conferir o template: as fórmulas de consolidação estão fora do padrão conhecido.",
+    "CODIGOS_NAO_IDENTIFICADOS": "Cadastrar uma única vez os códigos de orientação do ICE ('codigos' do manifesto_ice.json); até lá, a aplicabilidade "
+                                 "dos códigos pode vir de um registro aprovado da base de conhecimento.",
+}
+# Problems with the files received: not decisions about orientations or the matrix, so not queue items either.
+INPUT_CHECKS = {
     "FONTE_AUSENTE": "Enviar o documento que falta ou confirmar que ele não existe.",
     "ACESSO_NEGADO": "Enviar uma cópia legível do documento.",
     "FORMATO_NAO_SUPORTADO": "Converter o documento para PDF, DOCX, XLSX ou imagem e enviar de novo.",
-    "VALOR_EM_FAIXA": "Enviar o documento oficial com o valor exato por série (o detalhe diz qual a fonte cita) ou registrar a decisão sobre o valor.",
-    "TOTAL_FONTE_NAO_CABE": "Conferir a transcrição: o total impresso na fonte não fecha com a soma dos componentes.",
 }
+MATRIX_ID = "MATRIZ"
+MATRIX_REF = "MATRIZ Matriz curricular (seleção, hora-aula e totais)"
+KB_HINT = "Se a decisão valer para outras análises, registre a regra na base de conhecimento."
+
+
+def _checks(r: dict, table: dict) -> list:
+    out, seen = [], set()
+    for p in r["pendencias"]:
+        if p["codigo"] in table and (p["codigo"], p["fonte_id"]) not in seen:
+            seen.add((p["codigo"], p["fonte_id"]))
+            out.append({"codigo": p["codigo"], "fonte_id": p["fonte_id"], "detalhe": p["detalhe"], "acao": table[p["codigo"]]})
+    return out
+
+
+def configuration_checks(r: dict) -> list:
+    """Governance checks (ICE homologation, template rule): a one-time configuration, never a queue item."""
+    return _checks(r, CONFIG_CHECKS)
+
+
+def input_checks(r: dict) -> list:
+    """Problems with the received files (missing, unreadable, unsupported): reported with the run, not queued."""
+    return _checks(r, INPUT_CHECKS)
 
 
 def _where(evs: list) -> list:
     return [f"{e['fonte_id']} {_loc(e['localizacao'])}" + (" (leitura de IA)" if e["metodo"] == "interpretacao_ia" else "") for e in evs]
 
 
+def _fold(s) -> str:
+    import unicodedata
+
+    return " ".join("".join(ch for ch in unicodedata.normalize("NFD", str(s or "")) if unicodedata.category(ch) != "Mn").lower().split())
+
+
 def review_queue(r: dict) -> list:
-    """Decisions the analyst has to make, most important first, each with the data that supports it:
-    high conflicts, process decisions, medium conflicts, pending orientations, flagged components and selection,
-    flagged orientations (lowest confidence first), low conflicts. Derived from the result only."""
-    items = []
+    """What the analyst decides, item by item, most important first. Since 07/12/2026 every item is an ORIENTATION or a
+    matrix COMPONENT (tipo 'orientacao' / 'componente'): there are no general decisions (decisao / conflito) any more.
+    A question the knowledge base did not settle stays in the item it affects, with the reason and where to look:
+    a range goes to its component, 'the ICE requires it, the matrix does not offer it' to that component, the
+    applicability of a code to that orientation, and the matrix-wide questions (selection in force, lesson length,
+    printed totals) to the single item MATRIZ. Governance checks are a one-time configuration (configuration_checks)
+    and input problems are reported with the run (input_checks). Derived from the result only."""
+    items: dict = {}
 
     def add(prio, tipo, ref, decisao, onde=(), motivos=()):
-        items.append({"prioridade": prio, "tipo": tipo, "referencia": ref, "decisao": decisao, "onde": list(onde), "motivos": list(motivos)})
+        it = items.get((tipo, ref))
+        if it is None:
+            items[(tipo, ref)] = {"prioridade": prio, "tipo": tipo, "referencia": ref, "decisao": decisao, "onde": list(dict.fromkeys(onde)),
+                                  "motivos": list(dict.fromkeys(m for m in motivos if m))}
+            return
+        it["prioridade"] = min(it["prioridade"], prio)
+        if decisao not in it["decisao"]:
+            it["decisao"] += " " + decisao
+        it["onde"] += [w for w in onde if w not in it["onde"]]
+        it["motivos"] += [m for m in motivos if m and m not in it["motivos"]]
+
+    m = r["matriz"]
+    comps = m["componentes"]
+    by_name = {_fold(c["nome_original"]): c for c in comps}
+
+    def comp_ref(c):
+        return f"{c['id']} {c['nome_original']}"
+    cited = m.get("documento_oficial_citado")
+    look = (f"Onde procurar: {cited['titulo']} ({cited['evidencia']['fonte_id']} {cited['evidencia']['unidade']})."
+            if cited and cited.get("conferido") and cited.get("titulo") else "Onde procurar: o documento oficial do estado com os valores por série.")
+    matrix_docs = {f["id"] for f in r["fontes"] if "matriz_estadual" in f["classes"]}
     sev = {"alta": 1, "media": 3, "baixa": 7}
     for c in r["consistencia"]["conflitos"]:
-        if c["resolucao_pendente"]:
-            vals = "; ".join(f"{v['origem']} {v['unidade'] or v['fonte_id'] or ''}: {v['valor']}" for v in c["valores"])
-            add(sev[c["gravidade"]], "conflito", f"{c['codigo']} — {c['entidade']}", f"Decidir qual valor vale ou registrar a explicação ({vals}).",
-                [v["unidade"] for v in c["valores"] if v["unidade"]], [c["detalhe"]])
-    seen = set()
-    for p in r["pendencias"]:
-        if p["codigo"] in DECISION_PENDING and (p["codigo"], p["fonte_id"]) not in seen:
-            seen.add((p["codigo"], p["fonte_id"]))
-            add(2, "decisao", p["codigo"] + (f" ({p['fonte_id']})" if p["fonte_id"] else ""), DECISION_PENDING[p["codigo"]], (), [p["detalhe"]])
-    sel = r["matriz"]["selecao"]
-    if sel["revisar"] and not sel["confirmada_por_analista"]:
-        pending = next((i for i in items if i["tipo"] == "decisao" and i["referencia"] == "MATRIZ_NAO_CONFIRMADA"), None)
-        if pending:  # the same decision: one item, with the selection evidence and reasons (it was counted twice before)
-            pending["onde"] += [w for w in _where(sel["evidencias"]) if w not in pending["onde"]]
-            pending["motivos"] += [m for m in sel["motivos"] if m not in pending["motivos"]]
+        if not c["resolucao_pendente"]:
+            continue
+        vals = "; ".join(f"{v['origem']} {v['unidade'] or v['fonte_id'] or ''}: {v['valor']}" for v in c["valores"])
+        units = [v["unidade"] for v in c["valores"] if v["unidade"]]
+        comp = by_name.get(_fold(c["entidade"]))
+        if c["codigo"] == "NORMATIVO_VS_OFERTA":
+            add(sev[c["gravidade"]], "componente", comp_ref(comp) if comp else f"ICE {c['entidade']}",
+                f"O ICE prevê {c['entidade']} e a matriz não o oferece: confirmar se o estado o oferece com outro nome (qual componente) ou se não oferece. {KB_HINT}",
+                units, [c["detalhe"]])
+        elif c["codigo"] == "CARGA_ABAIXO_MINIMO":
+            members = [x for x in comps if _fold(x["classificacao"]) == _fold(c["entidade"])]
+            for x in members or [None]:
+                add(sev[c["gravidade"]], "componente", comp_ref(x) if x else f"CLASSE {c['entidade']}",
+                    f"Conferir a carga de {c['entidade']} contra o mínimo do ICE ({vals}).", units, [c["detalhe"]])
+        elif c["codigo"] == "COBERTURA_DOCUMENTAL_INCOMPLETA":
+            if c["entidade"] in matrix_docs:  # orientation documents: the pending orientations already carry it
+                add(3, "componente", MATRIX_REF, "Completar a leitura do documento da matriz (ou enviar uma cópia legível).", units, [c["detalhe"]])
+        elif comp:
+            add(sev[c["gravidade"]], "componente", comp_ref(comp), f"Decidir qual valor vale para este componente ({vals}).", units, [c["detalhe"]])
         else:
-            add(5, "matriz", "Seleção da matriz", "Conferir a escolha da matriz.", _where(sel["evidencias"]), sel["motivos"])
-    mins = r["matriz"]["minutos_aula"]
+            add(sev[c["gravidade"]], "componente", f"FONTES {c['entidade']}", f"Decidir qual valor vale ({vals}).", units, [c["detalhe"]])
+    for p in r["pendencias"]:
+        if p["codigo"] == "MATRIZ_NAO_CONFIRMADA":
+            add(2, "componente", MATRIX_REF, f"Confirmar se esta é a matriz propedêutica de 9h vigente para a UF e o ano (comando matriz-confirmar). {KB_HINT}",
+                _where(m["selecao"]["evidencias"]), [p["detalhe"]])
+        elif p["codigo"] == "TOTAL_FONTE_NAO_CABE":
+            add(3, "componente", MATRIX_REF, "Conferir a transcrição: o total impresso na fonte não fecha com a soma dos componentes.", (), [p["detalhe"]])
+    sel = m["selecao"]
+    if sel["revisar"] and not sel["confirmada_por_analista"]:
+        add(5, "componente", MATRIX_REF, "Conferir a escolha da matriz.", _where(sel["evidencias"]), sel["motivos"])
+    mins = m["minutos_aula"]
     if sel["status"] != "nao_registrada" and mins["status"] != "verificado":
-        add(5, "matriz", "Hora-aula", "Informar a duração oficial da hora-aula (minutos), com o documento que a define.",
+        add(5, "componente", MATRIX_REF, "Informar a duração oficial da hora-aula (minutos), com o documento que a define.",
             _where([mins["evidencia"]] if mins.get("evidencia") else []), [mins.get("motivo") or "duração não verificada"])
-    for c in r["matriz"]["componentes"]:
-        if c["revisar"]:
-            evs = [c["aulas_semanais"][s]["evidencia"] for s in SERIES if c["aulas_semanais"][s]["evidencia"]]
-            add(5, "componente", f"{c['id']} {c['nome_original']}", "Conferir as aulas e a classificação deste componente.", _where(evs[:1]), c["motivos"])
+    for c in comps:
+        if not c["revisar"]:
+            continue
+        evs = [c["aulas_semanais"][s]["evidencia"] for s in SERIES if c["aulas_semanais"][s]["evidencia"]]
+        ranges = [s for s in SERIES if c["aulas_semanais"][s].get("faixa")]
+        if ranges:
+            add(3, "componente", comp_ref(c), f"A fonte imprime uma faixa em {', '.join(s[-1] + 'ª' for s in ranges)} série: decidir o valor de cada série. {look} {KB_HINT}",
+                _where(evs[:1]), c["motivos"])
+        else:
+            add(5, "componente", comp_ref(c), "Conferir as aulas e a classificação deste componente.", _where(evs[:1]), c["motivos"])
     oris = [o for k in ("pedagogicas", "gestao") for o in r["orientacoes"][k]]
     for o in oris:
+        doubt = [x for x in o["motivos"] if x.startswith(OA.APPLICABILITY_DOUBT)]
+        if doubt:
+            add(4, "orientacao", o["codigo"], f"Confirmar se este código se aplica a {r['execucao']['uf']}. {KB_HINT}", _where(o["evidencias"]), doubt)
         if o["status"] == "pendente":
             add(4, "orientacao", o["codigo"], "Decidir Sim ou Não: a evidência registrada não basta.", _where(o["evidencias"]), [o["justificativa"]] + o["motivos"][:1])
     for o in sorted((o for o in oris if o["status"] == "decidido_revisar"), key=lambda o: (o["confianca"] if o["confianca"] is not None else 0)):
         add(6, "orientacao", o["codigo"], f"Confirmar {o['presenca']} (confiança {o['confianca']}%).", _where(o["evidencias"]), [o["justificativa"]])
-    items.sort(key=lambda i: i["prioridade"])
-    for n, i in enumerate(items, start=1):
+    out = sorted(items.values(), key=lambda i: i["prioridade"])
+    for n, i in enumerate(out, start=1):
         i["ordem"] = n
-    return items
+    return out
 
 
 # ---------------- grouped review queue (what the analyst works on) ----------------
@@ -375,36 +457,33 @@ def review_queue(r: dict) -> list:
 GROUP_ACTIONS = {
     "MATRIZ_IMAGEM": ("Matriz lida de imagem", 3, "Conferir, em uma única tarefa, as páginas de origem da matriz contra os valores lidos por IA; "
                       "cada célula listada continua não verificada até ser conferida."),
-    "FAIXA": ("Cargas horárias em faixa", 2, "Obter o documento oficial com o valor exato por série (ou registrar a decisão) para cada célula listada; "
-              "nenhum valor dentro da faixa é escolhido automaticamente."),
-    "HORA_AULA": ("Hora-aula ausente", 4, "Informar a duração oficial da hora-aula (minutos), com o documento que a define."),
-    "SELECAO": ("Confirmar a matriz selecionada", 2, "Confirmar se a matriz selecionada é a propedêutica de 9h vigente (comando matriz-confirmar), "
-                "conferindo as evidências listadas."),
+    "FAIXA": ("Cargas horárias em faixa", 3, "Decidir, em cada componente listado, o valor de cada série (documento oficial com o valor exato ou decisão do analista); "
+              "nenhum valor dentro da faixa é escolhido automaticamente. " + KB_HINT),
+    "MATRIZ": ("Matriz curricular (seleção, hora-aula e totais)", 2, "Confirmar a matriz vigente e conferir a hora-aula e os totais da matriz, com as evidências listadas."),
     "CLASSIFICACAO": ("Classificações pendentes", 5, "Decidir a classificação de cada componente listado pela função educacional; é uma decisão por componente."),
     "ORIENTACOES_COBERTURA": ("Orientações à espera de leitura completa", 4, "Completar a leitura dos documentos de orientação (ou enviar o documento que falta); "
                               "depois, reavaliar cada orientação listada."),
     "ORIENTACOES_IMAGENS": ("Orientações com imagens ou páginas com aviso", 5, "Conferir as imagens e páginas com aviso que podem conter as orientações listadas; "
                             "depois, confirmar cada uma."),
 }
-QUALITY_DECISIONS = ("REGRA_NAO_HOMOLOGADA", "REGRA_DESCONHECIDA", "REFERENCIAL_NAO_HOMOLOGADO", "CODIGOS_NAO_RECONCILIADOS")
 
 
 def grouped_review_queue(r: dict) -> dict:
     """The detailed queue (`review_queue`, kept for audit) grouped by common cause, action and shared source, for the
     analyst. Nothing of the result changes. Every detailed item is in at least one group (a component can be in the
-    image, range and classification groups at once); independent conflicts and individual orientation doubts keep
-    their own group, so no generic decision closes them. A group is a task list: confirming it does not confirm each
-    value (`confirmacao_individual`)."""
+    image, range and classification groups at once); individual orientation and component doubts keep their own
+    group. Every group is of type 'componente' or 'orientacao' (no general decisions). A group is a task list:
+    confirming it does not confirm each value (`confirmacao_individual`)."""
     detailed = review_queue(r)
     comps = {c["id"]: c for c in r["matriz"]["componentes"]}
     oris = {o["codigo"]: o for k in ("pedagogicas", "gestao") for o in r["orientacoes"][k]}
     cited = r["matriz"].get("documento_oficial_citado")
     groups: dict = {}
 
-    def group(key, title, prio, cause, action, individual=True):
+    def group(key, title, prio, cause, action, tipo, individual=True):
         gid = "G-" + key
         if gid not in groups:
-            groups[gid] = {"id": gid, "titulo": title, "prioridade": prio, "causa": cause, "acao": action, "fontes": set(), "referencias": [],
+            groups[gid] = {"id": gid, "tipo": tipo, "titulo": title, "prioridade": prio, "causa": cause, "acao": action, "fontes": set(), "referencias": [],
                            "celulas": [], "itens": [], "confirmacao_individual": individual}
         g = groups[gid]
         g["prioridade"] = min(g["prioridade"], prio)
@@ -419,71 +498,53 @@ def grouped_review_queue(r: dict) -> dict:
             g["fontes"].add(w.split(" ")[0])
         return g
 
-    def std(key, item, cause):
+    def std(key, item, cause, tipo="componente"):
         title, prio, action = GROUP_ACTIONS[key]
-        return attach(group(key, title, min(prio, item["prioridade"]), cause, action), item)
+        return attach(group(key, title, min(prio, item["prioridade"]), cause, action, tipo), item)
 
     for item in detailed:
         t, ref = item["tipo"], item["referencia"]
-        if t == "conflito":
-            code = ref.split(" — ")[0]
-            if code == "CLASSIFICACAO_PENDENTE":
-                std("CLASSIFICACAO", item, "Componentes sem classificação aceita.")
-            else:  # each real conflict stays visible on its own
-                attach(group(f"CONFLITO-{item['ordem']:03d}", f"Conflito: {ref}", item["prioridade"], "; ".join(item["motivos"]), item["decisao"]), item)
-        elif t == "decisao":
-            code = ref.split(" ")[0]
-            if code == "VALOR_EM_FAIXA":
-                g = std("FAIXA", item, "A fonte imprime faixas em vez de valores por série.")
-                if cited and cited.get("titulo"):
-                    g["documento_solicitado"] = cited["titulo"]
-            elif code == "MATRIZ_NAO_CONFIRMADA":
-                std("SELECAO", item, "A seleção da matriz ainda não foi confirmada por um analista.")
-            elif code in QUALITY_DECISIONS:  # one decision per business requirement, with its impact
-                attach(group(f"HOMOLOGACAO-{code}", f"Decisão da Qualidade: {code}", item["prioridade"], "; ".join(item["motivos"]),
-                             item["decisao"] + " Impacto: " + "; ".join(item["motivos"]), False), item)
-            else:
-                key = "ENTRADA-" + "-".join(ref.replace("(", "").replace(")", "").split())
-                attach(group(key, f"Entrada: {ref}", item["prioridade"], "; ".join(item["motivos"]), item["decisao"]), item)
-        elif t == "matriz":
-            if ref == "Hora-aula":
-                std("HORA_AULA", item, "Duração da hora-aula sem verificação.")
-            else:
-                std("SELECAO", item, "Seleção da matriz marcada para revisão.")
-        elif t == "componente" and comps.get(ref.split(" ")[0]):
-            c = comps[ref.split(" ")[0]]
+        head = ref.split(" ")[0]
+        if t == "componente" and head == MATRIX_ID:
+            std("MATRIZ", item, "; ".join(item["motivos"]) or "Questões da matriz como um todo.")
+        elif t == "componente" and comps.get(head):
+            c = comps[head]
             placed = False
             for s in SERIES:
                 cell = c["aulas_semanais"][s]
                 label = f"{c['id']} {c['nome_original']}, {s[-1]}ª série"
                 image = (cell.get("evidencia") or {}).get("metodo") == "interpretacao_ia"
                 if cell.get("faixa"):
-                    std("FAIXA", item, "A fonte imprime faixas em vez de valores por série.")["celulas"].append(
-                        label + f" ({_fmt(cell['faixa']['min'])} a {_fmt(cell['faixa']['max'])})")
+                    g = std("FAIXA", item, "A fonte imprime faixas em vez de valores por série.")
+                    g["celulas"].append(label + f" ({_fmt(cell['faixa']['min'])} a {_fmt(cell['faixa']['max'])})")
+                    if cited and cited.get("titulo"):
+                        g["documento_solicitado"] = cited["titulo"]
                     placed = True
                 elif image:
                     std("MATRIZ_IMAGEM", item, "Valores da matriz lidos de imagem por IA: não verificáveis pelo programa.")["celulas"].append(
                         label + (f" (lido: {_fmt(cell['valor_proposto'])})" if cell.get("valor_proposto") is not None else " (lido: em branco)"))
                     placed = True
-            if c["classificacao_status"] != "aceita" or any(m.startswith("confiança da classificação") for m in c["motivos"]):
+            if c["classificacao_status"] != "aceita" or any(x.startswith("confiança da classificação") for x in c["motivos"]):
                 std("CLASSIFICACAO", item, "Componentes sem classificação aceita ou com confiança baixa.")
                 placed = True
-            other = [m for m in c["motivos"] if not (m.startswith(MA.RANGE_PENDING) or "imagem" in m or m.startswith("CLASSIFICACAO_PENDENTE")
-                                                      or m.startswith("confiança da classificação"))]
+            other = [x for x in item["motivos"] if not (x.startswith(MA.RANGE_PENDING) or "imagem" in x or x.startswith("CLASSIFICACAO_PENDENTE")
+                                                         or x.startswith("confiança da classificação"))]
             if other or not placed:  # anything else about this component is its own task
                 attach(group(f"COMPONENTE-{c['id']}", f"Componente {c['id']} {c['nome_original']}", item["prioridade"],
-                             "; ".join(other) or "; ".join(item["motivos"]), item["decisao"]), item)
-        elif t == "orientacao":
-            o = oris.get(ref)
-            if o and "COBERTURA_DOCUMENTAL_INCOMPLETA" in o["pendencias"]:
-                std("ORIENTACOES_COBERTURA", item, "Não sem leitura completa de todos os documentos de orientação.")
-            elif o and QP.REASON_ABSENCE_RISK in o["motivos"]:
-                std("ORIENTACOES_IMAGENS", item, "Ausência declarada com imagens pendentes ou páginas com aviso.")
-            else:  # an individual doubt: reviewed separately, by code
-                attach(group(f"ORIENTACAO-{ref}", f"Orientação {ref}", item["prioridade"], "; ".join(m for m in item["motivos"] if m) or "dúvida individual",
-                             item["decisao"]), item)
+                             "; ".join(other) or "; ".join(item["motivos"]), item["decisao"], "componente"), item)
+        elif t == "componente":  # a component the ICE or another source names, not in the transcribed matrix
+            key = "COMPONENTE-" + "-".join(_fold(ref).upper().split())
+            attach(group(key, f"Componente {ref.split(' ', 1)[-1]}", item["prioridade"], "; ".join(item["motivos"]), item["decisao"], "componente"), item)
         else:
-            attach(group(f"ITEM-{item['ordem']:03d}", ref, item["prioridade"], "; ".join(item["motivos"]), item["decisao"]), item)
+            o = oris.get(ref)
+            own = any(x.startswith(OA.APPLICABILITY_DOUBT) for x in item["motivos"])
+            if o and not own and "COBERTURA_DOCUMENTAL_INCOMPLETA" in o["pendencias"]:
+                std("ORIENTACOES_COBERTURA", item, "Não sem leitura completa de todos os documentos de orientação.", "orientacao")
+            elif o and not own and QP.REASON_ABSENCE_RISK in o["motivos"]:
+                std("ORIENTACOES_IMAGENS", item, "Ausência declarada com imagens pendentes ou páginas com aviso.", "orientacao")
+            else:  # an individual doubt: reviewed separately, by code
+                attach(group(f"ORIENTACAO-{ref}", f"Orientação {ref}", item["prioridade"], "; ".join(x for x in item["motivos"] if x) or "dúvida individual",
+                             item["decisao"], "orientacao"), item)
     out = sorted(groups.values(), key=lambda g: (g["prioridade"], g["id"]))
     for n, g in enumerate(out, start=1):
         g["ordem"] = n
@@ -492,6 +553,7 @@ def grouped_review_queue(r: dict) -> dict:
     cc = r["matriz"]["completude"]
     return {"grupos": out, "total_grupos": len(out), "total_itens_detalhados": len(detailed),
             "celulas": {"nao_verificadas": cc.get("celulas_nao_verificadas", 0), "em_faixa": cc.get("celulas_em_faixa", 0)},
+            "configuracao": configuration_checks(r), "entradas": input_checks(r),
             "observacao": "Agrupamento só para a apresentação: a decisão técnica, o JSON e os bloqueios de completude não mudam. "
                           "O número de grupos não é o número de campos não verificados; confirmar um grupo não confirma cada valor dele."}
 

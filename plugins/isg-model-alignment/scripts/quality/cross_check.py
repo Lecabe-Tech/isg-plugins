@@ -95,6 +95,20 @@ def _match(a: dict, comps: list) -> dict | None:
     return next((c for c in comps if DN.squash(c["nome_original"]) == key), None)
 
 
+def _apply_knowledge(run_dir: Path, conflicts: list, chk) -> None:
+    """'The ICE requires it, the matrix does not offer it': an approved record of the knowledge base that defines the
+    treatment closes the conflict, citing the record (the values stay as found; nothing is invented)."""
+    import conhecimento as KB
+
+    apps = KB.applications(run_dir, "normativo_vs_oferta")
+    for c in conflicts:
+        a = KB.for_target(apps, c["entidade"]) if c["codigo"] == "NORMATIVO_VS_OFERTA" and c["resolucao_pendente"] else None
+        if a:
+            c["resolucao_pendente"] = False
+            c["detalhe"] += f" Tratamento definido na {KB.cite(a)}: {a['valor']}"
+            chk("exigencia_normativa", "sem_conflito", f"{c['entidade']}: tratado pela {KB.cite(a)}")
+
+
 def _val(origin, ev, value):
     return {"origem": origin, "fonte_id": ev["fonte_id"] if ev else None, "unidade": ev["unidade"] if ev else None, "valor": value}
 
@@ -234,6 +248,7 @@ def run(run_dir: Path) -> dict:
     offered = [c["nome_original"] for c in comps if any(MA.offered(c["aulas_semanais"][s]) for s in SERIES)]
     chk("oferta_x_orientacao", "sem_conflito", "Oferta de componente com carga positiva e ausência de orientação específica são avaliações diferentes: não geram conflito"
         + (f" ({len(offered)} componente(s) com carga)." if offered else "."))
+    _apply_knowledge(run_dir, conflicts, chk)
     result = {"status": "executada", "conflitos": conflicts, "checagens": checks}
     SR.write_json(run_dir / "consistencia.json", result)
     return result

@@ -16,6 +16,7 @@ import cross_check as CC  # noqa: E402
 import esteira as ES  # noqa: E402
 import matrix_analysis as MA  # noqa: E402
 import quality_result as QR  # noqa: E402
+import conhecimento as KB  # noqa: E402
 import quality_run as RUN  # noqa: E402
 import source_resolver as SR  # noqa: E402
 import template_fill as TF  # noqa: E402
@@ -88,6 +89,10 @@ class StatusTest(unittest.TestCase):
         RUN.start_run(FX.source_set(self.dir / "src"), run)
         s = ES.status(run)
         self.assertEqual(states(s)["entradas"], "feita")
+        self.assertEqual(s["proxima"], "conhecimento")  # the knowledge base is read before any decision
+        KB.register(run, [], "conector do Notion sem resposta (sintético)")
+        s = ES.status(run)
+        self.assertIn("indisponível", next(x["detalhe"] for x in s["etapas"] if x["etapa"] == "conhecimento"))
         self.assertEqual(s["proxima"], "imagens")  # the DOCX picture is still unread
         RUN.register_image_reading(run, "DOC-2:img1", "Organograma sintético")
         self.assertEqual(ES.status(run)["proxima"], "matriz")

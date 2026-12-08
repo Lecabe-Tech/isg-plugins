@@ -15,6 +15,7 @@ import cross_check as CC  # noqa: E402
 import matrix_analysis as MA  # noqa: E402
 import orientation_analysis as OA  # noqa: E402
 import quality_result as QR  # noqa: E402
+import conhecimento as KB  # noqa: E402
 import quality_run as RUN  # noqa: E402
 import template_rules as TR  # noqa: E402
 from test.quality import q17_fixtures as FX  # noqa: E402
@@ -28,6 +29,7 @@ def full_cycle(tmp: Path, name="run", **fixture) -> Path:
     """Synthetic complete 9h cycle: both fronts decided with verified evidence, rule and ICE approved."""
     run = tmp / name
     RUN.start_run(FX.source_set(tmp / ("src-" + name), **fixture), run)
+    KB.register(run, [])  # knowledge base consulted: no approved record
     RUN.register_image_reading(run, "DOC-2:img1", "Organograma: direção, coordenação pedagógica e professores")
     MA.register(run, proposal(next(f["id"] for f in RUN.load_inventory(run)["fontes"] if f["nome"] == "matriz.xlsx")))
     MA.confirm(run, "Analista sintético", "Conferida com a resolução sintética")
@@ -110,9 +112,9 @@ class ResultTest(unittest.TestCase):
         res = json.loads((run / QR.RESULT_FILE).read_text(encoding="utf-8"))
         self.assertEqual(res["gravacoes_externas"], [])
         self.assertNotIn('"SG_', json.dumps(res, ensure_ascii=False))
-        self.assertEqual(sorted(p.name for p in run.iterdir()), sorted(["afirmacoes.json", "consistencia.json", "fontes", "inventario.json", "manifesto.json", "matriz.json",
+        self.assertEqual(sorted(p.name for p in run.iterdir()), sorted(["afirmacoes.json", "conhecimento.json", "consistencia.json", "fontes", "inventario.json", "manifesto.json", "matriz.json",
                                                                         "orientacoes.json", "originais", "referencias.json", QR.RESULT_FILE, QR.SUMMARY_FILE])
-                         if (run / "afirmacoes.json").exists() else sorted(["consistencia.json", "fontes", "inventario.json", "manifesto.json", "matriz.json",
+                         if (run / "afirmacoes.json").exists() else sorted(["conhecimento.json", "consistencia.json", "fontes", "inventario.json", "manifesto.json", "matriz.json",
                                                                             "orientacoes.json", "originais", "referencias.json", QR.RESULT_FILE, QR.SUMMARY_FILE]))
 
     def test_semantic_validator_catches_tampering(self):

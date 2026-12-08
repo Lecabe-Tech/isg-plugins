@@ -481,6 +481,7 @@ def section(run_dir: Path) -> tuple:
         _rule_pend(refs, manifest, p)
         return sec, pend
     comps = data["componentes"]
+    apply_knowledge(run_dir, data)
     resumo = _consolidate(comps, refs, manifest)
     cells = [c["aulas_semanais"][s] for c in comps for s in SERIES]
     ver = sum(x["status"] == "verificado" for x in cells)
@@ -532,6 +533,49 @@ def section(run_dir: Path) -> tuple:
                           "motivos": motivos + (["seleção marcada para revisão"] if sel["revisar"] else [])},
            "totais_fonte": totals, "documento_oficial_citado": cited}
     return sec, pend
+
+
+def apply_knowledge(run_dir: Path, data: dict) -> None:
+    """Approved records of the knowledge base that settle a matrix question (conhecimento.py), applied in memory on top of
+    matriz.json and cited: the matrix in force (matriz_vigente) and the value to use inside a range (valor_faixa). A range
+    cell becomes a checked value only when the chosen number is one of the ends printed in the checked quote."""
+    import conhecimento as KB
+
+    sel = data["selecao"]
+    vig = KB.applications(run_dir, "matriz_vigente")
+    if vig and not sel.get("confirmada_por_analista"):
+        a = vig[-1]
+        sel.update(status="confirmada", confirmada_por_analista=True,
+                   confirmacao={"autor": KB.PREFIX, "data": a["aplicado_em"], "motivo": KB.cite(a) + (f" — {a['valor']}" if a.get("valor") else "")})
+    apps = KB.applications(run_dir, "valor_faixa")
+    if not apps:
+        return
+    for c in data["componentes"]:
+        a = KB.for_target(apps, c["id"], c["nome_original"])
+        if not a:
+            continue
+        changed = False
+        for s in SERIES:
+            cell = c["aulas_semanais"][s]
+            f = cell.get("faixa")
+            if cell["status"] != "faixa" or not f:
+                continue
+            label = f"{c['nome_original']}, {s[-1]}ª série"
+            v = f["max"] if a["valor"] == "maximo" else f["min"] if a["valor"] == "minimo" else a["valor"]
+            if v not in (f["min"], f["max"]):
+                c["motivos"].append(f"{label}: o valor {v} da {KB.cite(a)} não é um dos extremos da faixa {_fmt_n(f['min'])} a {_fmt_n(f['max'])} impressa na fonte")
+                continue
+            cell.update(valor=v, status="verificado", faixa=None,
+                        motivo=f"Faixa {_fmt_n(f['min'])} a {_fmt_n(f['max'])} na fonte ({f['texto'] or 'sem texto'}); valor {_fmt_n(v)} pela {KB.cite(a)}")
+            c["motivos"] = [m for m in c["motivos"] if not m.startswith(f"{RANGE_PENDING}: {label}")]
+            changed = True
+        if changed:
+            c["revisar"] = bool(c["motivos"]) or c["classificacao_status"] != "aceita" or any(
+                x["status"] == "nao_verificado" or (x["evidencia"] and x["evidencia"]["metodo"] == "interpretacao_ia") for x in c["aulas_semanais"].values())
+
+
+def _fmt_n(v) -> str:
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
 
 
 def _rule_pend(refs, manifest, p):
