@@ -5,7 +5,12 @@ Estas regras valem para **toda** análise, agendada ou pedida na conversa. A rot
 ## 1. Evidência e limites
 
 - Evidência só dos **arquivos originais** (os anexos e links da solicitação, ou os arquivos e pastas informados). O texto convertido pelo conector (SharePoint, Notion) nunca é evidência.
-- Arquivo que falta, que o conector recusa (por exemplo acima de **10 MiB**) ou que não abre vira **pendência com o motivo** ("não baixado: limite de 10 MiB"). A análise não para: segue com o resto e registra a pendência nas observações.
+- **Primeiro os arquivos, depois a análise.** Todo arquivo da solicitação é baixado para `<pasta>/entradas/` e conferido pelo programa (`entradas-conferir`) **antes** de a análise começar e de o Status mudar. Arquivo ausente, vazio, cortado ou que é a página de erro do link **não foi baixado**, mesmo que o coletor responda "ok": vale o que o programa conferiu nos bytes.
+- Arquivo que o conector recusa (por tamanho ou por acesso) é tentado pelos outros caminhos da ficha do coletor, uma vez cada. O motivo registrado é sempre a **mensagem exata** de cada tentativa, nunca um palpite. O limite de tamanho muda de conector para conector: registre o número que a mensagem trouxer.
+- Se mesmo assim faltar arquivo, há dois casos:
+  - **pelo menos um documento do estado e o template chegaram inteiros:** o que falta vira **pendência com o motivo** e a análise segue com o resto;
+  - **nenhum documento do estado chegou inteiro, ou falta o template:** é **bloqueio de entradas** (skill, item 2.6). A análise não começa, o Status não muda e o motivo fica num comentário na solicitação.
+- Uma solicitação **nunca** fica parada em "Analisando Orientações" esperando arquivo: ou a análise segue com pendência, ou o bloqueio fica escrito na solicitação e a sessão termina.
 - O agente **nunca** marca "Concluído" na solicitação nem "Validado" na execução, e **nunca** escreve em "Decisão humana", "Classificação humana" ou "Comentário analista". Esses campos são do analista.
 
 ## 2. Decisões: base de conhecimento, nunca decisão geral
@@ -24,13 +29,14 @@ O detalhe está em `GESTAO-DA-SESSAO.md` (nesta pasta) e nas fichas de `papeis/`
 - Cada tarefa é **pequena e alcançável**: um resultado, entradas completas, tamanho de uma passada (até 8 imagens, um lote de orientações, uma subpasta, até 2 lotes do Notion).
 - O prompt de cada subagente é **completo e fechado**: as regras comuns, a ficha e o cartão da tarefa, com arquivos exatos, ferramenta exata e o que devolver (uma linha por item, "ok" ou "erro: ..."). O subagente não decide nada de conteúdo.
 - Subagente que copia dados copia **exatamente**: sem resumir, traduzir ou corrigir.
-- O orquestrador **nunca confia só no relato** do subagente: confere com o programa (hash, `esteira`, `orientacoes-conferir`) ou com o SQL de conferência do Notion. Entrega que não passa volta ao time com a lista de problemas; na segunda devolução, a tarefa fica bloqueada e o item vira pendência com o motivo. O orquestrador nunca faz ele mesmo o trabalho devolvido.
+- O orquestrador **nunca confia só no relato** do subagente: confere com o programa (`entradas-conferir`, hash, `esteira`, `orientacoes-conferir`) ou com o SQL de conferência do Notion. Entrega que não passa volta ao time com a lista de problemas; na segunda devolução, a tarefa fica bloqueada e o item vira pendência com o motivo. O orquestrador nunca faz ele mesmo o trabalho devolvido.
 
 ## 4. Validar o resultado antes de gravar
 
 Confira e anote o que achar:
 
 - `esteira` diz `concluida`; o resultado e o template preenchido existem.
+- Entradas: cada arquivo da solicitação que não chegou inteiro ou não foi lido, com a mensagem de cada tentativa. Se o template não tinha a coluna do ano e o plugin criou o bloco na cópia, o aviso do `template-preencher`, como está.
 - Sim + Não + Pendente = total de códigos avaliados; nenhum "Não" sem registro de onde procurou.
 - Matriz: componentes com aulas e classificação, minutos da hora-aula, matriz escolhida e as alternativas descartadas.
 - Pendências que impedem o status completo explicadas em linguagem simples.

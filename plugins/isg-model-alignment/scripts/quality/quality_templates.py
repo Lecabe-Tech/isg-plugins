@@ -66,15 +66,19 @@ def template_info(location: str | None, uf: str, ano: int) -> dict:
     except TemplateError as err:
         raise ValueError(f"Template {uf}/{ano} incompatível com EQV: {err.message}") from err
     target = f"{uf}-{ano}"
-    missing = [tab for tab in ("1.1", "1.2") if target not in parsed.get("abas", {}).get(tab, {}).get("colunas", {})]
-    if missing:
-        raise ValueError(f"Template {path.name} não tem a coluna {target} nas abas: {', '.join(missing)}.")
+    columns = {tab: parsed.get("abas", {}).get(tab, {}).get("colunas", {}) for tab in ("1.1", "1.2")}
+    without_uf = [tab for tab in ("1.1", "1.2") if not any(key.split("-")[0] == uf for key in columns[tab])]
+    if without_uf:
+        raise ValueError(f"Template {path.name} não tem nenhuma coluna de {uf} nas abas: {', '.join(without_uf)}. Confira se é o template do cluster de {uf}.")
+    # ciclo novo: o template tem a UF, mas ainda não o ano. Não é erro: o bloco do ano é criado na cópia preenchida.
+    to_create = [tab for tab in ("1.1", "1.2") if target not in columns[tab]]
     counts = {tab: len(parsed["abas"][tab]["orientacoes"]) for tab in ("1.1", "1.2")}
     if any(value == 0 for value in counts.values()):
         raise ValueError("Template sem orientações em uma das duas abas da EQV.")
     answers = sum(1 for key in parsed.get("gabarito", {}) if key.endswith(f"|{uf}|{ano}"))
     return {"arquivo": str(path), "sha256": parsed["sha256"], "uf": uf, "ano": ano,
             "orientacoes_por_aba": counts, "respostas_ja_existentes": answers,
+            "coluna_do_ano_a_criar": to_create,
             "observacao": "Apenas estrutura e chave de comparação; respostas já existentes NÃO são evidência para novas decisões."}
 
 

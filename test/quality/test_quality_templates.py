@@ -52,11 +52,18 @@ class TemplatesTest(unittest.TestCase):
             result = q.resolver_inicio(str(docs), str(templates), 2026, str(external), "MG")
             self.assertEqual(result["uf"], "MG")
 
-    def test_reject_other_year(self):
+    def test_new_cycle_year_is_not_an_error(self):
+        # the template has the UF with last year's column only: the block of the new year is created in the filled copy
         with tempfile.TemporaryDirectory() as tmp, patch.object(q, "read_template", return_value=parsed("2025")):
             _, templates, _ = self.setup_dirs(Path(tmp))
-            with self.assertRaisesRegex(ValueError, "MG-2026"):
-                q.template_info(str(templates), "MG", 2026)
+            info = q.template_info(str(templates), "MG", 2026)
+            self.assertEqual(info["coluna_do_ano_a_criar"], ["1.1", "1.2"])
+            self.assertEqual(info["respostas_ja_existentes"], 0)
+
+    def test_year_already_in_the_template_creates_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(q, "read_template", return_value=parsed()):
+            _, templates, _ = self.setup_dirs(Path(tmp))
+            self.assertEqual(q.template_info(str(templates), "MG", 2026)["coluna_do_ano_a_criar"], [])
 
     def test_reject_ambiguous_template(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,7 +145,7 @@ class RealWorkbookTest(unittest.TestCase):
     def test_real_workbook_without_state_columns(self):
         (self.templates / "MG").mkdir()
         (self.templates / "MG" / "template.xlsx").write_bytes((self.templates / "CE" / "template.xlsx").read_bytes())
-        with self.assertRaisesRegex(ValueError, "MG-2026"):
+        with self.assertRaisesRegex(ValueError, "nenhuma coluna de MG"):
             q.template_info(str(self.templates), "MG", 2026)
 
 

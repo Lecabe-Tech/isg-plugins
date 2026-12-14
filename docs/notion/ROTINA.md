@@ -43,16 +43,21 @@ GATILHO API:
 
 GATILHO RECORRENTE:
 1. Consulte a fila persistente e selecione a solicitação elegível mais antiga (FIFO).
-2. Reserve atomicamente a solicitação e o intervalo horário. Se já houve uma reserva nesta hora, houver análise em andamento ou não houver solicitação elegível, encerre. Nunca processe mais de uma solicitação por hora; não compense horários perdidos em lote.
+2. Reserve atomicamente a solicitação e o intervalo horário. Se já houve uma reserva nesta hora, houver análise em andamento ou não houver solicitação elegível, encerre em silêncio: sem notificação, sem comentário e sem gravar nada. Solicitação que já tem execução gravada para a mesma revisão não é elegível. Nunca processe mais de uma solicitação por hora; não compense horários perdidos em lote.
 3. Rode a skill isg-model-alignment:analisar para essa solicitação, do começo ao fim, seguindo a skill. Use caminhos absolutos.
    Regras aprovadas do ICE: <caminho do manifesto_ice.json aprovado, ou "nenhuma">.
 4. Não pesquise na web nem nos sites das secretarias. Use só os anexos e links da solicitação; documento que falta vira pedido ao analista.
+   Se a skill parar por bloqueio de entradas (os arquivos da solicitação não chegaram inteiros), ela deixa o motivo num comentário na solicitação e não muda o Status. Registre na fila "bloqueada: entradas" com o horário. Essa solicitação só volta a ser elegível quando a página dela for editada depois do bloqueio (arquivo anexado de novo ou link informado); não tente de novo a cada hora.
 5. No Notion, grave só o que a skill manda (as bases de Resultados desta execução, o anexo em "Template Preenchido" e o Status da solicitação), além dos metadados da fila. Nunca escreva nos campos do analista.
 6. Registre o resultado na fila e libere a reserva de execução, mantendo a marca de consumo do intervalo horário. Em caso de falha, registre a pendência para retomada idempotente em uma hora posterior; nunca tente outra análise na mesma hora.
 7. No fim, responda com o link da página da execução e da solicitação, a situação (parcial ou completo) e as primeiras tarefas da fila agrupada.
 
 Meta operacional: até cinco análises iniciadas em cinco intervalos horários consecutivos, sem garantia de disponibilidade de créditos do Claude Code. Não execute análises em paralelo. Se a fila ou o mecanismo de reserva não estiver configurado, informe o bloqueio e não processe.
 ```
+
+### Arquivos que não chegam
+
+A skill baixa e confere os arquivos da solicitação **antes** de mudar o Status e de começar a análise (`entradas-conferir`). O conector do Notion tem limite de tamanho por arquivo, e o link temporário de download pode não abrir no ambiente da nuvem. Quando o documento do estado ou o template não chega inteiro por nenhum caminho, a solicitação continua em "Não Iniciada", com um comentário do agente dizendo qual arquivo faltou, a mensagem de cada tentativa e como resolver (anexar uma cópia menor ou informar o link do SharePoint). Nenhuma execução é criada. Confira no ambiente da rotina se o terminal alcança o endereço dos links temporários do Notion; se não alcançar, esse caminho sempre vai falhar e sobra o SharePoint para os arquivos grandes.
 
 ## 4. O que a rotina grava
 
@@ -64,6 +69,8 @@ Meta operacional: até cinco análises iniciadas em cinco intervalos horários c
 | Resultados — Matriz (elementos) | os 16 totais do template, só com a regra homologada | `UF-ano-<ID>r<n>-E01` |
 | Resultados — Fila de revisão | 1 linha por tarefa da fila agrupada | campo "Referência" = `UF-ano-<ID>r<n>-G-…` |
 
+Além das bases, a rotina grava o Status da solicitação, o anexo em "Template Preenchido" e, só quando os arquivos não chegam, o comentário de bloqueio de entradas na solicitação.
+
 **Campos que a rotina nunca grava:** Decisão humana, Classificação humana, Comentário analista e Validação humana (só o valor inicial "Aguardando"). Na fila, também o Status e a Decisão registrada. Uma tarefa que o analista já tirou de "Aberta" não é tocada.
 
 Uma nova análise da mesma solicitação (`--revisao 2`) cria linhas novas, com chave própria. As linhas da execução anterior ficam.
@@ -71,7 +78,7 @@ Uma nova análise da mesma solicitação (`--revisao 2`) cria linhas novas, com 
 ## 5. Status da solicitação
 
 O Status avança nesta ordem, sem nunca regredir:
-1. **Analisando Orientações**, no início.
+1. **Analisando Orientações**, depois que os arquivos da solicitação foram baixados e conferidos. Sem os arquivos, o Status não muda.
 2. **Preenchendo a Matriz**, ao preencher o template.
 3. **Elaborando Resposta**, ao gravar no Notion.
 4. **Aguardando Validação**, só quando `notion-entregar` confirma que todas as bases e o template foram conferidos na releitura.

@@ -17,7 +17,7 @@ Não faz:
 - não lê imagens, não transcreve a matriz, não avalia orientações, não baixa arquivos e não grava no Notion;
 - não decide conteúdo no lugar do programa nem do analista: Sim/Não/Pendente vêm do avaliador e passam pela conferência do programa; o que é do analista fica para o analista.
 
-Comandos que o orquestrador **pode** rodar, porque só leem ou conferem: `esteira`, `orientacoes-conferir`, `revisao-fila`, `notion_linhas.py sql` e `notion_linhas.py conferir`, `notion-entregar`, `sha256sum` (ou equivalente) e a leitura de arquivos da pasta da análise para conferir uma entrega.
+Comandos que o orquestrador **pode** rodar, porque só leem ou conferem: `entradas-conferir`, `inventario`, `esteira`, `orientacoes-conferir`, `revisao-fila`, `notion_linhas.py sql` e `notion_linhas.py conferir`, `notion-entregar`, `sha256sum` (ou equivalente) e a leitura de arquivos da pasta da análise para conferir uma entrega.
 
 Sem a ferramenta de subagentes (por exemplo, numa superfície que não a oferece), o orquestrador executa ele mesmo, **tarefa por tarefa, pelo mesmo quadro e pelas mesmas fichas**, e diz isso no relatório.
 
@@ -27,7 +27,7 @@ Cada papel tem uma ficha em `<plugin>/skills/analisar/papeis/`. A ficha diz o qu
 
 | Ficha | Quem executa | Modelo | Tarefas típicas |
 |---|---|---|---|
-| `coletor-entradas.md` | coletor de entradas | `haiku` | baixar os anexos da solicitação ou os arquivos de uma subpasta do SharePoint, copiar com o nome real, conferir sha256, registrar a origem |
+| `coletor-entradas.md` | coletor de entradas | `haiku` | baixar os anexos da solicitação ou os arquivos de uma subpasta do SharePoint pelos caminhos da ficha, na ordem, até o arquivo chegar inteiro; copiar com o nome real, conferir tamanho e sha256, registrar a origem e a mensagem de cada tentativa que falhou |
 | `executor-programa.md` | executor do programa | `haiku` | rodar a lista fechada de comandos de uma etapa (`manifesto-montar`, `iniciar`, `conhecimento-*`, `imagens`, `orientacoes-codigos`, `orientacoes-lotes`, `orientacoes-registrar`, `reanalise-*`, `cruzar`, `resultado`, `template-preencher`, `paridade`, `notion_linhas.py execucao/filhas`) e devolver o `message` de cada um |
 | `leitor-imagens.md` | leitor de imagens | `haiku` | transcrever um lote de até 8 imagens diferentes e registrar cada leitura |
 | `transcritor-matriz.md` | transcritor da matriz | `haiku` | listar as matrizes candidatas, transcrever a matriz escolhida linha por linha, fazer a segunda leitura e levantar as afirmações de carga horária para o cruzamento |

@@ -2,6 +2,24 @@
 
 Todas as mudanças relevantes deste plugin são registradas aqui.
 
+## [0.1.11] - 2026-12-14
+
+Lições da execução MG 2027 (QUA-18): o template preenchido não saiu porque o template do cluster não tinha a coluna de 2027, e a análise ficou três dias parada porque o documento principal não foi baixado.
+
+### Alterado
+- **Ano novo no template:** o template do cluster nunca traz a coluna de um ano que ainda não foi analisado. Quando a aba 1.1 ou 1.2 tem a UF mas não o ano, `template-preencher` resolve na cópia, que fica sempre com **dois anos da UF: o analisado e o anterior** (regra de 14/12/2026). O template original continua sem alteração e a entrega é válida.
+  - **Dois anos ou mais na aba** (2025 e 2026, pedido de 2027): a cópia sai com 2026 e 2027. As respostas e observações de 2026 vão para as colunas de 2025, 2027 fica nas colunas de 2026 e os resultados de 2025 saem da cópia. Só cabeçalhos e valores mudam; nenhuma coluna é criada ou deslocada. Anos ainda mais antigos são esvaziados e ocultados. Registro: `blocos_reaproveitados`.
+  - **Um ano só na aba:** o bloco do ano novo é criado (UF, ano e uma coluna de observações) depois da última coluna usada, com o estilo, a largura, a lista de validação e o formato condicional daquele ano. Nada do template é deslocado: fórmulas, mesclagens e as outras abas ficam como estão. Registro: `blocos_criados`.
+- **Códigos de bloqueio separados:** `BLOCO_UF_ANO_AUSENTE` deixa de existir. Sem nenhuma coluna da UF na aba, o bloqueio é `BLOCO_UF_AUSENTE` (template de outro cluster); sem o ano, não há bloqueio. A skill proíbe relatar "o template não tem a UF" quando falta só o ano.
+- O localizador de templates (`template_info`) aceita o template que tem a UF sem o ano e informa `coluna_do_ano_a_criar`; só recusa quando a UF não existe nas abas.
+- **Primeiro os arquivos, depois a análise** (skill `analisar`, regras de trabalho, fichas do coletor de entradas e do operador do Notion, guia da rotina): a lista do que tem de chegar (`esperados.json`), os caminhos de download em ordem (conector, link temporário, SharePoint), a conferência pelo programa, uma segunda tentativa e só então a mudança do Status. O motivo registrado é a mensagem exata de cada tentativa.
+- **Bloqueio de entradas:** sem nenhum documento do estado inteiro, ou sem o template, a análise não começa, o Status não muda e o agente deixa um comentário na solicitação com o arquivo, a mensagem de cada tentativa e como resolver. A rotina só volta a essa solicitação depois que a página for editada.
+- Depois do `iniciar`, o orquestrador confere no `inventario` se os documentos do estado têm unidades lidas; sem nenhum documento lido, é bloqueio de entradas.
+- Rotina: sem solicitação elegível, encerra em silêncio; solicitação que já tem execução gravada para a mesma revisão não é elegível.
+
+### Adicionado
+- Comando `entradas-conferir` (`scripts/quality/input_check.py`): confere os bytes de cada arquivo baixado (`ARQUIVO_AUSENTE`, `ARQUIVO_VAZIO`, `ARQUIVO_CORTADO`, `TAMANHO_DIFERENTE`, `HASH_DIFERENTE`, `NAO_E_O_DOCUMENTO` para a página de erro do link gravada com o nome do documento) e responde `ENTRADAS_CONFERIDAS`, `ENTRADAS_COM_PENDENCIA` ou `ENTRADAS_INSUFICIENTES`.
+
 ## [0.1.10] - 2026-12-08
 
 ### Alterado

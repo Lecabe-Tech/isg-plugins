@@ -200,18 +200,144 @@ class FilledCopyTest(Tmp):
         self.assertTrue(r["entrega_valida"])
 
     def test_missing_uf_block_blocks_the_delivery(self):
-        def other_year(sheets):
-            sheets["1.1 Base orient. pedagógicas"]["G9"] = "2025"
-        run = decided_run(self.dir, change=other_year)
+        def other_uf(sheets):  # the template of another cluster: tab 1.1 has no column of MG at all
+            sheets["1.1 Base orient. pedagógicas"]["G8"] = "SP"
+        run = decided_run(self.dir, change=other_uf)
         r = TF.fill(run)
         self.assertFalse(r["entrega_valida"])
-        self.assertTrue(any(b.startswith("BLOCO_UF_ANO_AUSENTE") for b in r["bloqueios"]))
+        self.assertTrue(any(b.startswith("BLOCO_UF_AUSENTE") for b in r["bloqueios"]))
+        self.assertEqual(r["blocos_criados"], [])
         out = cli("template-preencher", "--pasta", str(run))
         self.assertEqual((out["ok"], out["code"]), (False, "ENTREGA_BLOQUEADA"))
         self.assertEqual(ES.status(run)["proxima"], "template")
         with self.assertRaises(NP.PublishError) as e:
             NP.prepare(run, PAGE_ID)
         self.assertEqual(e.exception.code, "ENTREGA_BLOQUEADA")
+
+    def test_new_cycle_creates_the_year_block_in_the_copy(self):
+        # MG 2027 (QUA-18): the cluster template has the UF, never the year that is being analysed for the first time
+        def last_year_only(sheets):
+            for tab in ("1.1 Base orient. pedagógicas", "1.2 Base orient. gestão"):
+                sheets[tab]["G9"] = "2025"
+        run = decided_run(self.dir, change=last_year_only, real_layout=True)
+        src = next((run / "originais").glob("*.xlsx"), None)
+        before = {p.name: p.read_bytes() for p in (run / "originais").iterdir()}
+        r = TF.fill(run)
+        self.assertTrue(r["entrega_valida"])
+        self.assertEqual(r["bloqueios"], [])
+        self.assertEqual([(b["aba"][:3], b["colunas"], b["modelo"]) for b in r["blocos_criados"]],
+                         [("1.1", ["L", "M"], "MG-2025"), ("1.2", ["K", "L"], "MG-2025")])
+        self.assertTrue(any("bloco do ano foi criado" in a for a in r["avisos"]))
+        self.assertFalse(any("paridade" in a for a in r["avisos"]))  # nothing of this year to compare with
+        self.assertEqual(before, {p.name: p.read_bytes() for p in (run / "originais").iterdir()})  # the template is untouched
+        self.assertIsNotNone(src)
+        cells = sheet_cells(r["arquivo"])
+        t11 = cells["1.1 Base orient. pedagógicas"]
+        self.assertEqual((text(t11, "L8"), text(t11, "L9"), text(t11, "M9")), ("MG", "2026", "Observações/comentários"))
+        by = {o["codigo"]: o for o in json.loads((run / QR.RESULT_FILE).read_text(encoding="utf-8"))["orientacoes"]["pedagogicas"]}
+        for k, (code, _t, _e) in enumerate(FX.ICE_PED):
+            self.assertEqual(text(t11, f"L{10 + k}"), by[code]["presenca"])
+            self.assertTrue(text(t11, f"M{10 + k}"))
+            # last year's answers of the analysts stay where they were (history, not this cycle)
+            self.assertEqual(text(t11, f"G{10 + k}"), "Sim" if code != "EL2" else "Não")
+            self.assertEqual(text(t11, f"I{10 + k}"), "comentário antigo dos analistas")
+            self.assertEqual(text(t11, f"J{10 + k}"), "Sim")  # the other UF is hidden, never changed
+        t12 = cells["1.2 Base orient. gestão"]
+        self.assertEqual((text(t12, "K8"), text(t12, "K9"), text(t12, "L9")), ("MG", "2026", "Observações/comentários"))
+        # the reader finds the new block by its headers, as it finds any other
+        read = TR._eqv().read_template(Path(r["arquivo"]))
+        self.assertEqual(read["abas"]["1.1"]["colunas"]["MG-2026"], {"valor": "L", "comentario": "M"})
+        self.assertEqual(read["abas"]["1.2"]["colunas"]["MG-2026"], {"valor": "K", "comentario": "L"})
+        self.assertEqual(read["abas"]["1.1"]["colunas"]["MG-2025"]["valor"], "G")
+        self.assertEqual(read["abas"]["1.1"]["colunas"]["SP-2026"]["valor"], "J")
+        out = cli("template-preencher", "--pasta", str(run))
+        self.assertEqual((out["ok"], out["code"]), (True, "TEMPLATE_PREENCHIDO"))
+        self.assertNotEqual(ES.status(run)["proxima"], "template")
+        NP.prepare(run, PAGE_ID)  # a created block is a valid delivery
+
+    def test_new_cycle_with_two_years_keeps_the_year_before_and_the_new_one(self):
+        # rule of 14/12/2026: a template with 2025 and 2026, asked for 2027, comes out with 2026 and 2027 (here 2024/2025 -> 2025/2026)
+        def two_years(sheets):
+            t = sheets["1.1 Base orient. pedagógicas"]
+            t["G9"] = "2024"
+            t.update({"I9": "2025", "J9": "Observações/comentários"})  # same UF label (G8) governs both blocks
+            for k in range(len(FX.ICE_PED)):
+                t[f"H{10 + k}"] = f"observação de 2024 linha {k}"
+                t[f"I{10 + k}"], t[f"J{10 + k}"] = "Não", f"observação de 2025 linha {k}"
+        run = decided_run(self.dir, change=two_years)
+        r = TF.fill(run)
+        self.assertTrue(r["entrega_valida"])
+        self.assertEqual(r["blocos_criados"], [])  # tab 1.2 already has MG 2026: filled in place
+        g = r["blocos_reaproveitados"]
+        self.assertEqual([(b["aba"][:3], b["colunas"], b["ano_anterior"], b["colunas_ano_anterior"], b["anos_retirados"]) for b in g],
+                         [("1.1", ["I", "J"], 2025, ["G", "H"], [2024])])
+        self.assertTrue(any("resultados de 2024 saíram da cópia" in a for a in r["avisos"]))
+        t11 = sheet_cells(r["arquivo"])["1.1 Base orient. pedagógicas"]
+        self.assertEqual((text(t11, "G8"), text(t11, "G9"), text(t11, "I9")), ("MG", "2025", "2026"))
+        by = {o["codigo"]: o for o in json.loads((run / QR.RESULT_FILE).read_text(encoding="utf-8"))["orientacoes"]["pedagogicas"]}
+        for k, (code, _t, _e) in enumerate(FX.ICE_PED):
+            # the year before (2025), as the analysts left it, now in the first block; nothing of 2024 stays
+            self.assertEqual((text(t11, f"G{10 + k}"), text(t11, f"H{10 + k}")), ("Não", f"observação de 2025 linha {k}"))
+            # the analysed year in the block 2025 left
+            self.assertEqual(text(t11, f"I{10 + k}"), by[code]["presenca"])
+            self.assertNotIn("observação de 2025", text(t11, f"J{10 + k}"))
+        read = TR._eqv().read_template(Path(r["arquivo"]))
+        self.assertEqual(sorted(read["abas"]["1.1"]["colunas"]), ["MG-2025", "MG-2026"])
+        self.assertEqual(read["abas"]["1.1"]["colunas"]["MG-2026"]["valor"], "I")
+        NP.prepare(run, PAGE_ID)
+
+    def test_three_years_leave_only_two_in_sight(self):
+        def three_years(sheets):
+            t = sheets["1.1 Base orient. pedagógicas"]
+            t["G9"] = "2023"
+            t.update({"I9": "2024", "J9": "Observações/comentários", "K9": "2025", "L9": "Observações/comentários"})
+            for k in range(len(FX.ICE_PED)):
+                t[f"I{10 + k}"], t[f"K{10 + k}"] = "Não", "Sim"
+        run = decided_run(self.dir, change=three_years)
+        r = TF.fill(run)
+        self.assertEqual(r["blocos_reaproveitados"][0]["anos_retirados"], [2024, 2023])
+        t11 = sheet_cells(r["arquivo"])["1.1 Base orient. pedagógicas"]
+        self.assertEqual((text(t11, "I9"), text(t11, "K9")), ("2025", "2026"))
+        self.assertEqual((text(t11, "G10"), text(t11, "I10")), ("", "Sim"))  # 2023 emptied (and hidden); 2025 moved to the block of 2024
+
+    def test_new_cycle_in_one_tab_only(self):
+        # MG in the Cluster 2 template: tab 1.1 had 2025 and 2026, tab 1.2 only 2026
+        def only_pedagogical_is_old(sheets):
+            sheets["1.1 Base orient. pedagógicas"]["G9"] = "2025"
+        run = decided_run(self.dir, change=only_pedagogical_is_old)
+        r = TF.fill(run)
+        self.assertTrue(r["entrega_valida"])
+        self.assertEqual([b["aba"][:3] for b in r["blocos_criados"]], ["1.1"])
+        cells = sheet_cells(r["arquivo"])
+        self.assertEqual(text(cells["1.1 Base orient. pedagógicas"], "I9"), "2026")
+        self.assertIn(text(cells["1.2 Base orient. gestão"], "G10"), ("Sim", "Não", "Pendente"))  # filled in place
+
+    def test_created_block_keeps_the_look_of_the_model_block(self):
+        styles = TF.Styles(None)
+        xml = ('<worksheet><dimension ref="B8:K12"/><cols><col min="7" max="7" width="12" customWidth="1"/>'
+               '<col min="8" max="8" width="40" hidden="1" customWidth="1"/><col min="9" max="20" width="9"/></cols>'
+               '<sheetData><row r="8" spans="2:11"><c r="G8" s="3" t="inlineStr"><is><t>MG</t></is></c><c r="H8" s="4"/></row>'
+               '<row r="9" spans="2:11"><c r="G9" s="5"><v>2026</v></c></row></sheetData>'
+               '<mergeCells count="1"><mergeCell ref="G8:H8"/></mergeCells>'
+               '<conditionalFormatting sqref="G10:G12"><cfRule type="cellIs"/></conditionalFormatting>'
+               '<dataValidations count="2"><dataValidation type="list" sqref="G10:G12 G20"><formula1>"Sim,Não"</formula1></dataValidation>'
+               '<dataValidation type="list" sqref="F10:G12"/></dataValidations></worksheet>')
+        sh = TF.Sheet(xml, styles)
+        self.assertEqual(sh.last_merged_column(), 8)
+        self.assertEqual(sh.merge_from("G8"), "G8:H8")
+        sh.add_merge("L8:M8")
+        sh.copy_column_format(7, 12)
+        sh.copy_column_format(8, 13)
+        sh.clone_ranges(7, 12)
+        sh.grow_to(13)
+        self.assertIn('<mergeCells count="2"><mergeCell ref="G8:H8"/><mergeCell ref="L8:M8"/></mergeCells>', sh.xml)
+        self.assertIn('<col min="9" max="11" width="9"/><col min="12" max="12" width="12" customWidth="1"/>'
+                      '<col min="13" max="13" width="40" customWidth="1"/><col min="14" max="20" width="9"/>', sh.xml)  # visible, split span
+        self.assertIn('<conditionalFormatting sqref="G10:G12 L10:L12">', sh.xml)
+        self.assertIn('sqref="G10:G12 G20 L10:L12 L20"', sh.xml)
+        self.assertIn('sqref="F10:G12"', sh.xml)  # a range over other columns is left alone
+        self.assertIn('<dimension ref="B8:M12"/>', sh.xml)
+        self.assertNotIn("spans=", sh.xml)
 
     def test_yellow_follows_the_review_state(self):
         o = {"presenca": "Sim", "evidencias": [], "justificativa": "x", "revisar": False, "confianca": 72}

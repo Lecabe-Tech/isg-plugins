@@ -739,6 +739,26 @@ def cmd_ice_padrao(args):
     return emit(args, True, "ice-padrao", "ICE_CONFIGURADO", "Referencial ICE configurado: versão %s, %s; %d arquivo(s). Deixe referencial_ice vazio no manifesto para usá-lo." % (cfg["versao"], hom, len(cfg["arquivos"])), data)
 
 
+def cmd_entradas_conferir(args):
+    import input_check as IC
+
+    try:
+        expected = read_json_file(args.esperados) if args.esperados else None
+        r = IC.check(Path(args.entradas), expected)
+    except IC.InputCheckError as e:
+        return emit(args, False, "entradas-conferir", e.code, e.message)
+    except (OSError, ValueError) as e:
+        return emit(args, False, "entradas-conferir", "ESPERADOS_INVALIDOS", f"Não consegui ler a lista de esperados: {e}")
+    text = IC.summary(r)
+    if r["pode_iniciar"] is False:
+        return emit(args, False, "entradas-conferir", "ENTRADAS_INSUFICIENTES", "A análise NÃO pode começar: " + "; ".join(r["o_que_falta"]) + ". " + text
+                    + " Tente os outros caminhos de download da skill; se continuar faltando, registre o bloqueio na solicitação e pare (item 2.6).", r)
+    if any(not c["ok"] for c in r["arquivos"]) or r["faltando"]:
+        return emit(args, True, "entradas-conferir", "ENTRADAS_COM_PENDENCIA", text + " Tente de novo os arquivos com problema pelos outros caminhos de download; "
+                    "o que continuar faltando entra no manifesto como pendência com o motivo, e a análise segue com o resto.", r)
+    return emit(args, True, "entradas-conferir", "ENTRADAS_CONFERIDAS", text + ("" if r["pode_iniciar"] else " Sem a lista de esperados, não conferi se falta algum arquivo da solicitação."), r)
+
+
 def cmd_sharepoint(args):
     import sharepoint_link as SP
 
@@ -763,7 +783,7 @@ HANDLERS = {
     "afirmacoes-registrar": cmd_afirmacoes_registrar, "cruzar": cmd_cruzar,
     "resultado": cmd_resultado, "validar": cmd_validar, "resumo": cmd_resumo, "paridade": cmd_paridade,
     "imagens": cmd_imagens, "tabela-pdf": cmd_tabela_pdf, "orientacoes-lotes": cmd_orientacoes_lotes, "orientacoes-conferir": cmd_orientacoes_conferir,
-    "revisao-fila": cmd_revisao_fila, "sharepoint": cmd_sharepoint, "ice-padrao": cmd_ice_padrao,
+    "revisao-fila": cmd_revisao_fila, "sharepoint": cmd_sharepoint, "ice-padrao": cmd_ice_padrao, "entradas-conferir": cmd_entradas_conferir,
     "conhecimento-consulta": cmd_conhecimento_consulta, "conhecimento-registrar": cmd_conhecimento_registrar,
     "conhecimento-aplicar": cmd_conhecimento_aplicar, "conhecimento-status": cmd_conhecimento_status,
     "manifesto-montar": cmd_manifesto_montar, "esteira": cmd_esteira, "template-preencher": cmd_template_preencher,
@@ -926,6 +946,9 @@ def build_parser():
     sp.add_argument("--codigo", required=True)
     sp.add_argument("--mensagem", required=True)
     add("sharepoint", run=False).add_argument("link", help="link do SharePoint (arquivo ou pasta)")
+    sp = add("entradas-conferir", run=False)
+    sp.add_argument("--entradas", required=True, help="pasta com os arquivos baixados (<pasta>/entradas)")
+    sp.add_argument("--esperados", help='JSON com os arquivos da solicitação: [{"nome", "papel": estado|matriz|template|ice, "tamanho"}]')
     add("ice-padrao", run=False).add_argument("--referencial", default="", help="pasta do referencial ICE (opção quality_ice_reference)")
     return p
 

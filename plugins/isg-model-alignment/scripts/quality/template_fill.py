@@ -19,9 +19,21 @@ tab of the UF. Counts in a summary do not replace that view. This module writes 
     pending, not verified), never from the confidence alone; formulas are recalculated when Excel opens the file;
   * a current field without a result (class-hour minutes, validity year, an orientation without a decision) is written
     empty and yellow: it never keeps the previous cycle's value;
-  * when the UF/year block of tab 1.1 or 1.2 or the UF matrix layout is missing, the copy is still written for
-    inspection, but it is NOT a valid delivery: `template_preenchido.json` records `entrega_valida: false` and the reasons,
-    and the Notion publication refuses it.
+  * a new cycle (lesson of MG 2027, QUA-18): the cluster template never brings the column of a year that has not been
+    analysed yet. The copy always shows TWO years of the UF, the analysed one and the one before it, as the analysts
+    keep the template (rule of 14/12/2026: a template with 2025 and 2026, asked for 2027, comes out with 2026 and 2027):
+      - the tab has two or more years of the UF: the blocks are REUSED. The most recent year moves to the block of the
+        year before it (answers and observations copied as they are), its own block receives the new year, and the
+        results of the oldest year leave the copy. Only headers and values change: no column is created or shifted.
+        Blocks of still older years are emptied and hidden. The record lists it in `blocos_reaproveitados`;
+      - the tab has a single year of the UF: the block of the new year is CREATED after the last used column (nothing
+        is shifted, so no formula, merge or validation of the template moves): the UF label, the year and one
+        observation column, with the styles, width, list validation and conditional format of that year. The record
+        lists it in `blocos_criados`.
+    Both are valid deliveries and are told in the warnings;
+  * when the UF itself is missing in tab 1.1 or 1.2 (template of another cluster) or the UF matrix layout is missing, the
+    copy is still written for inspection, but it is NOT a valid delivery: `template_preenchido.json` records
+    `entrega_valida: false` and the reasons, and the Notion publication refuses it.
 Everything else (other UFs, styles, lists, drawings, formulas) is copied byte for byte. Standard library only: the
 workbook is a zip of XML and only the touched parts are rewritten. Nothing is written to the central base or SharePoint.
 """
@@ -204,6 +216,70 @@ class Sheet:
             self.xml = self.xml.replace("<sheetData/>", f"<sheetData>{new}</sheetData>", 1)
         else:
             self.xml = self.xml.replace("</sheetData>", new + "</sheetData>", 1)
+
+    def last_merged_column(self) -> int:
+        """Last column covered by a merged range (0 when the sheet has none)."""
+        return max((DN.col_to_num(m.group(1)) for m in re.finditer(r'<mergeCell ref="[A-Z]+\d+:([A-Z]+)\d+"', self.xml)), default=0)
+
+    def merge_from(self, ref: str) -> str | None:
+        """The merged range that starts at `ref`, if any."""
+        m = re.search(r'<mergeCell ref="(%s:[A-Z]+\d+)"' % ref, self.xml)
+        return m.group(1) if m else None
+
+    def add_merge(self, ref: str) -> None:
+        m = re.search(r'<mergeCells\b([^>]*)>(.*?)</mergeCells>', self.xml, re.S)
+        if not m:
+            return
+        n = len(re.findall(r"<mergeCell\b", m.group(2))) + 1
+        attrs = re.sub(r'\scount="\d+"', "", m.group(1))
+        self.xml = self.xml[:m.start()] + f'<mergeCells{attrs} count="{n}">{m.group(2)}<mergeCell ref="{ref}"/></mergeCells>' + self.xml[m.end():]
+
+    def copy_column_format(self, src: int, dst: int) -> None:
+        """Gives column `dst` the width and style of column `src`, always visible (a new block must be seen)."""
+        m = re.search(r"<cols>(.*?)</cols>", self.xml, re.S)
+        if not m:
+            return
+        spans = [(int(a.group(1)), int(a.group(2)), a.group(0))
+                 for a in re.finditer(r'<col\b[^>]*?min="(\d+)"[^>]*?max="(\d+)"[^>]*/>', m.group(1))]
+        model = next((el for lo, hi, el in spans if lo <= src <= hi), None)
+        if model is None:
+            return
+
+        def span(el, lo, hi):
+            return re.sub(r'\bmin="\d+"', f'min="{lo}"', re.sub(r'\bmax="\d+"', f'max="{hi}"', el))
+        out = []
+        for lo, hi, el in spans:  # a span that covers the new column is split around it
+            if lo <= dst <= hi:
+                if lo < dst:
+                    out.append((lo, span(el, lo, dst - 1)))
+                if dst < hi:
+                    out.append((dst + 1, span(el, dst + 1, hi)))
+            else:
+                out.append((lo, el))
+        out.append((dst, re.sub(r'\shidden="\w+"', "", span(model, dst, dst))))
+        self.xml = self.xml.replace(m.group(0), "<cols>" + "".join(p for _, p in sorted(out)) + "</cols>", 1)
+
+    def clone_ranges(self, src: int, dst: int) -> None:
+        """List validations and conditional formats that apply to column `src` only also apply to column `dst`
+        (the Sim/Não list of the year column, for example). Ranges that span other columns are left alone."""
+        s, d = DN.num_to_col(src), DN.num_to_col(dst)
+
+        def grow(text: str) -> str:
+            refs = text.split()
+            extra = [re.sub(r"[A-Z]+", d, r) for r in refs if set(re.findall(r"[A-Z]+", r)) == {s}]
+            extra = [e for e in extra if e not in refs]
+            return " ".join(refs + extra)
+        self.xml = re.sub(r'(<(?:dataValidation|conditionalFormatting)\b[^>]*?\bsqref=")([^"]*)(")',
+                          lambda m: m.group(1) + grow(m.group(2)) + m.group(3), self.xml)
+        self.xml = re.sub(r"(<xm:sqref>)([^<]*)(</xm:sqref>)", lambda m: m.group(1) + grow(m.group(2)) + m.group(3), self.xml)
+
+    def grow_to(self, col: int) -> None:
+        """The sheet now goes as far as column `col`: the dimension is widened and the row span hints, which would
+        exclude the new cells, are dropped (Excel rebuilds them)."""
+        def dim(m):
+            return m.group(0) if DN.col_to_num(m.group(2)) >= col else f'{m.group(1)}{DN.num_to_col(col)}{m.group(3)}'
+        self.xml = re.sub(r'(<dimension ref="[A-Z]+\d+:)([A-Z]+)(\d+"/>)', dim, self.xml, count=1)
+        self.xml = re.sub(r'(<row\b[^>]*?)\sspans="[^"]*"', r"\1", self.xml)
 
     def hidden_columns(self) -> set:
         """Columns already hidden in the template."""
@@ -441,6 +517,117 @@ def _other_uf_columns(wb: dict, tab: dict, uf: str) -> set:
     return hide
 
 
+def _years_of_uf(tab: dict, uf: str) -> list:
+    """[(year, column map)] of the years the tab already has for the UF, oldest first (empty: the UF is not there)."""
+    return sorted(((int(k.split("-")[1]), col) for k, col in tab["colunas"].items() if k.split("-")[0] == uf), key=lambda t: t[0])
+
+
+def _visible_obs(block: list, hidden: set) -> str | None:
+    """The observation column of a block the analysts see (the first one that is not hidden)."""
+    return next((c for c in block[1:] if DN.col_to_num(c) not in hidden), block[1] if len(block) > 1 else None)
+
+
+def _roll_years(sh: Sheet, wb: dict, tab: dict, uf: str, ano: int, years: list) -> dict:
+    """The tab has two or more years of the UF and the analysed year is not one of them: the copy keeps the analysed
+    year and the one before it. The most recent year of the template moves to the block of the year before it (the
+    analysts' answers and observations, as they are), the block it leaves receives the analysed year, and the oldest
+    results leave the copy. Only headers and values change: no column is created or shifted. Blocks of still older
+    years are emptied and hidden. Returns the column map the fill writes the analysed year into."""
+    cells = TR._cells(next(s for s in wb["abas"] if s["nome"] == tab["nome"]))
+    hrow = tab["linha_cabecalho"]
+    hidden = sh.hidden_columns()
+    (prev_year, prev_col), (last_year, last_col) = years[-2], years[-1]
+    dst, src = _uf_block(wb, tab, prev_col), _uf_block(wb, tab, last_col)
+    dst_obs, src_obs = _visible_obs(dst, hidden), _visible_obs(src, hidden)
+
+    def raw(col: str, row: int):
+        c = cells.get((DN.col_to_num(col), row))
+        return None if c is None or c.get("formula") else c.get("valor")
+
+    def year_cell(ref_col: str, year: int) -> None:  # the year in the same type the template uses (number or text)
+        sh.set(f"{ref_col}{hrow}", int(year) if _num(raw(ref_col, hrow)) else str(year))
+    for o in tab["orientacoes"]:
+        r = o["linha"]
+        sh.set(f"{dst[0]}{r}", raw(src[0], r))
+        # the observation the analysts see goes to the one they see; text kept in other observation columns comes along
+        notes = [str(raw(c, r)).strip() for c in ([src_obs] if src_obs else []) + [c for c in src[1:] if c != src_obs] if raw(c, r) not in (None, "")]
+        for c in dst[1:]:
+            sh.set(f"{c}{r}", " | ".join(notes) if c == dst_obs and notes else None)
+    year_cell(dst[0], last_year)
+    year_cell(src[0], ano)
+    gone = []
+    for old_year, old_col in years[:-2]:  # a third year or older: nothing of it stays in sight
+        block = _uf_block(wb, tab, old_col)
+        for o in tab["orientacoes"]:
+            for c in block:
+                sh.set(f"{c}{o['linha']}", None)
+        sh.hide_columns({DN.col_to_num(c) for c in block})
+        gone.append(old_year)
+    return {"col": last_col,
+            "registro": {"aba": tab["nome"], "uf": uf, "ano": ano, "colunas": src, "ano_anterior": last_year, "colunas_ano_anterior": dst,
+                         "anos_retirados": [prev_year] + gone}}
+
+
+def _new_year_block(sh: Sheet, wb: dict, tab: dict, uf: str, ano: int, model_year: int, model: dict) -> dict:
+    """Creates the block of a year the template does not have yet for the UF: the UF label, the year column and one
+    observation column, AFTER the last used column of the tab. Nothing is shifted: every formula, merged range, list
+    and format of the template stays where it is, in this tab and in the others. The headers and every line take the
+    style of the most recent year of the same UF. Returns {'block': [value, observation], 'modelo', ...}."""
+    cells = TR._cells(next(s for s in wb["abas"] if s["nome"] == tab["nome"]))
+    hrow = tab["linha_cabecalho"]
+    mblock = _uf_block(wb, tab, model)
+    hidden = sh.hidden_columns()
+    mval = DN.col_to_num(mblock[0])
+    # the observation column the analysts see in the model block (MG 2026 in the Cluster 2 template: J hidden, K visible)
+    mobs = next((DN.col_to_num(c) for c in mblock[1:] if DN.col_to_num(c) not in hidden), DN.col_to_num(mblock[1]) if len(mblock) > 1 else None)
+    # after the last column with something written (a value or a formula) or merged: cells that only carry a style,
+    # which some templates have far to the right, do not push the block away
+    used = max((c for (c, _r), v in cells.items() if TR._text(v) or v.get("formula")), default=0)
+    val = max(used, sh.last_merged_column()) + 1
+    obs = val + 1
+    vcol, ocol = DN.num_to_col(val), DN.num_to_col(obs)
+
+    # the UF label: same row and style as the label that governs the model block
+    label = None
+    for r in range(hrow - 1, max(0, hrow - 5), -1):
+        found = [c for (c, rr), v in cells.items() if rr == r and re.fullmatch(r"[A-Z]{2}", TR._text(v))]
+        if found:
+            own = [c for c in found if c <= mval and TR._text(cells[(c, r)]) == uf]
+            label = (max(own), r) if own else None
+            break
+    if label:
+        lref = f"{DN.num_to_col(label[0])}{label[1]}"
+        sh.set(f"{vcol}{label[1]}", uf, style_from=lref)
+        merged = sh.merge_from(lref)
+        if merged and int(re.search(r"(\d+)$", merged).group(1)) == label[1] and not merged.endswith(f":{lref}"):
+            sh.set(f"{ocol}{label[1]}", None, style_from=f"{DN.num_to_col(label[0] + 1)}{label[1]}")
+            sh.add_merge(f"{vcol}{label[1]}:{ocol}{label[1]}")
+    else:  # the reader needs the UF above the year: without the model label, the plain text is written
+        sh.set(f"{vcol}{hrow - 1}", uf)
+
+    # the headers: the year in the same type the template uses (number or text) and the observation title
+    myear = cells.get((mval, hrow), {}).get("valor")
+    sh.set(f"{vcol}{hrow}", int(ano) if _num(myear) else str(ano), style_from=f"{mblock[0]}{hrow}")
+    title = TR._text(cells.get((mobs, hrow))) if mobs else ""
+    sh.set(f"{ocol}{hrow}", title or "Observações/comentários", style_from=f"{DN.num_to_col(mobs)}{hrow}" if mobs else f"{mblock[0]}{hrow}")
+
+    # every line down to the last orientation takes the look of the model block (group lines included)
+    codes = {o["linha"] for o in tab["orientacoes"]}
+    for r in range(hrow + 1, max(codes, default=hrow) + 1):
+        if r in codes:
+            continue  # the orientation lines are written by the fill, with the model style
+        for new, src in ((vcol, mval), (ocol, mobs)):
+            if src and sh.style(f"{DN.num_to_col(src)}{r}") is not None:
+                sh.set(f"{new}{r}", None, style_from=f"{DN.num_to_col(src)}{r}")
+    sh.copy_column_format(mval, val)
+    if mobs:
+        sh.copy_column_format(mobs, obs)
+    sh.clone_ranges(mval, val)
+    sh.grow_to(obs)
+    return {"block": [vcol, ocol], "estilo": {vcol: mblock[0], ocol: DN.num_to_col(mobs) if mobs else mblock[0]},
+            "registro": {"aba": tab["nome"], "uf": uf, "ano": ano, "colunas": [vcol, ocol], "modelo": f"{uf}-{model_year}"}}
+
+
 def fill(run_dir: Path, out: Path | None = None, somente_uf: bool = True) -> dict:
     """somente_uf: the copy shows only the analysed UF (other UFs' matrix tabs and orientation columns hidden, not deleted)."""
     run_dir = Path(run_dir)
@@ -462,6 +649,8 @@ def fill(run_dir: Path, out: Path | None = None, somente_uf: bool = True) -> dic
     T = TR._eqv()
     avisos, bloqueios, counts = [], [], {"pedagogicas": {"Sim": 0, "Não": 0, "Pendente": 0}, "gestao": {"Sim": 0, "Não": 0, "Pendente": 0}}
     prior = {"orientacoes": 0, "matriz_linhas": 0, "observacoes_matriz": 0}  # what the analysts had already filled for this UF and year
+    criados: list = []  # blocks of a new year created in the copy (tabs 1.1 and 1.2)
+    reusados: list = []  # tabs where the blocks of two years were reused for the year before and the new one
     try:
         tpl = T.read_template(src)
     except T.TemplateError as e:
@@ -482,20 +671,40 @@ def fill(run_dir: Path, out: Path | None = None, somente_uf: bool = True) -> dic
         for tab, kind in (("1.1", "pedagogicas"), ("1.2", "gestao")):
             a = tpl["abas"][tab]
             col = a["colunas"].get(f"{uf}-{ano}")
-            if not col:
-                avisos.append(f"A aba {a['nome']} não tem a coluna de {uf} {ano}; as orientações dessa aba não foram preenchidas.")
-                bloqueios.append(f"BLOCO_UF_ANO_AUSENTE: a aba {a['nome']} não tem o bloco de {uf} {ano}")
+            years = [] if col else _years_of_uf(a, uf)
+            latest = years[-1] if years else None
+            if not col and not latest:
+                avisos.append(f"A aba {a['nome']} não tem nenhuma coluna de {uf}; as orientações dessa aba não foram preenchidas. Confira se este é o template do cluster de {uf}.")
+                bloqueios.append(f"BLOCO_UF_AUSENTE: a aba {a['nome']} não tem o bloco de {uf} (em nenhum ano)")
                 continue
             sh = Sheet(parts[paths[a["nome"]]].decode("utf-8"), styles)
             by = {o["codigo"]: o for o in result["orientacoes"][kind]}
-            block = _uf_block(wb, a, col)
-            hidden = sh.hidden_columns()
-            # the observation goes to the first VISIBLE observation column of the block (MG 2026 in the Cluster 2 template:
-            # J is hidden and the analysts write in K); the other columns of the block are emptied
-            target = next((c for c in block[1:] if DN.col_to_num(c) not in hidden), block[1] if len(block) > 1 else None)
+            style_of: dict = {}
+            new_cycle = not col
+            if not col and len(years) >= 2:
+                # a new cycle in a tab with two years of the UF: the blocks are reused (the copy keeps the year before and the new one)
+                rolled = _roll_years(sh, wb, a, uf, ano, years)
+                col = rolled["col"]
+                reusados.append(rolled["registro"])
+                g = rolled["registro"]
+                avisos.append(f"A aba {a['nome']} não tinha a coluna de {uf} {ano}: a cópia fica com {uf} {g['ano_anterior']} e {uf} {ano}. As respostas de {g['ano_anterior']} "
+                              f"foram para as colunas {', '.join(g['colunas_ano_anterior'])}, as de {ano} estão nas colunas {', '.join(g['colunas'])} e os resultados de "
+                              f"{', '.join(str(y) for y in sorted(g['anos_retirados']))} saíram da cópia. O template original não foi alterado.")
+            if col:
+                block = _uf_block(wb, a, col)
+                hidden = sh.hidden_columns()
+                # the observation goes to the first VISIBLE observation column of the block (MG 2026 in the Cluster 2 template:
+                # J is hidden and the analysts write in K); the other columns of the block are emptied
+                target = _visible_obs(block, hidden)
+            else:  # a new cycle and a single year of the UF in the tab: the block of the new year is created in the copy
+                made = _new_year_block(sh, wb, a, uf, ano, latest[0], latest[1])
+                block, target, style_of = made["block"], made["block"][1], made["estilo"]
+                criados.append(made["registro"])
+                avisos.append(f"A aba {a['nome']} não tinha a coluna de {uf} {ano}: o bloco do ano foi criado nesta cópia (colunas {block[0]} e {block[1]}, "
+                              f"depois da última coluna usada), com o formato do bloco de {uf} {latest[0]}. O template original não foi alterado.")
             cells_t = TR._cells(next(s for s in wb["abas"] if s["nome"] == a["nome"]))
             for row in a["orientacoes"]:
-                if any(TR._text(cells_t.get((DN.col_to_num(c), row["linha"]))) for c in block):
+                if not new_cycle and any(TR._text(cells_t.get((DN.col_to_num(c), row["linha"]))) for c in block):
                     prior["orientacoes"] += 1
                 o = by.get(row["codigo"])
                 if o is None or o["status"] == "nao_avaliado":
@@ -503,9 +712,12 @@ def fill(run_dir: Path, out: Path | None = None, somente_uf: bool = True) -> dic
                 else:
                     val, obs, decide = orientation_cells(o, names)
                     counts[kind][val] += 1
-                sh.set(f"{block[0]}{row['linha']}", val, yellow=decide)
+
+                def like(c):  # a created block borrows, line by line, the style of the model block
+                    return f"{style_of[c]}{row['linha']}" if c in style_of else None
+                sh.set(f"{block[0]}{row['linha']}", val, yellow=decide, style_from=like(block[0]))
                 for c in block[1:]:  # the whole block of the UF and year: nothing of a previous fill stays
-                    sh.set(f"{c}{row['linha']}", obs if c == target else None)
+                    sh.set(f"{c}{row['linha']}", obs if c == target else None, style_from=like(c))
             if somente_uf:
                 sh.hide_columns(_other_uf_columns(wb, a, uf))
             changed[paths[a["nome"]]] = sh.finish()
@@ -588,11 +800,15 @@ def fill(run_dir: Path, out: Path | None = None, somente_uf: bool = True) -> dic
             data = changed[info.filename].encode("utf-8") if info.filename in changed else parts[info.filename]
             zo.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED)
     tmp.replace(out)
-    if any(prior.values()):
+    if (criados or reusados) and not prior["orientacoes"] and (prior["matriz_linhas"] or prior["observacoes_matriz"]):
+        # a new cycle: what the matrix tab held belongs to the previous cycle, so there is no fill of this year to compare
+        avisos.append(f"A aba de matriz de {uf} trazia o preenchimento do ciclo anterior ({prior['matriz_linhas']} linha(s), {prior['observacoes_matriz']} observação(ões)). "
+                      f"Nada dele ficou na cópia: a aba mostra só a matriz de {ano}.")
+    elif any(prior.values()):
         avisos.append(f"O template enviado já tinha preenchimento de {uf} {ano} ({prior['orientacoes']} linha(s) de orientação, {prior['matriz_linhas']} linha(s) de matriz, "
                       f"{prior['observacoes_matriz']} observação(ões) na aba de matriz). Nada desse preenchimento ficou na cópia; para comparar com o resultado, use o comando paridade.")
     record = {"arquivo": str(out), "uf": uf, "ano": ano, "execucao_id": result["execucao"]["id"], "orientacoes": counts, "linhas_matriz": matrix_rows,
-              "avisos": avisos, "bloqueios": bloqueios, "entrega_valida": not bloqueios, "preenchimento_anterior": prior,
+              "avisos": avisos, "bloqueios": bloqueios, "entrega_valida": not bloqueios, "blocos_criados": criados, "blocos_reaproveitados": reusados, "preenchimento_anterior": prior,
               "resultado_sha256": result["execucao"]["conteudo_sha256"], "arquivo_sha256": file_sha256(out),
               "gerado_em": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()}
     SR.write_json(run_dir / RECORD_FILE, record)
